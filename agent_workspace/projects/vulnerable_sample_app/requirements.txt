@@ -1,0 +1,5 @@
+# Intentionally outdated dependencies for testing offline dependency analyzer & Trivy
+flask==2.0.1
+requests==2.25.1
+PyYAML==5.3.1
+unpinned_demo_pkg

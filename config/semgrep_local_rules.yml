@@ -1,0 +1,147 @@
+rules:
+  - id: cyberagent-py-sql-injection-fstring
+    languages: [python]
+    severity: ERROR
+    message: Potential SQL Injection via string formatting in SQL query execution.
+    metadata:
+      cwe: ["CWE-89: SQL Injection"]
+      owasp: ["A03:2021 - Injection"]
+      confidence: HIGH
+      impact: "An attacker may read, modify, or delete database records."
+    patterns:
+      - pattern-either:
+          - pattern: $CUR.execute(f"...")
+          - pattern: $CUR.execute("..." + $VAR)
+          - pattern: $CUR.execute("...".format(...))
+          - pattern: $CUR.execute("..." % $VAR)
+
+  - id: cyberagent-py-command-injection
+    languages: [python]
+    severity: ERROR
+    message: Unsafe subprocess invocation with shell=True or os.system.
+    metadata:
+      cwe: ["CWE-78: OS Command Injection"]
+      owasp: ["A03:2021 - Injection"]
+      confidence: HIGH
+      impact: "May allow arbitrary OS command execution if input is untrusted."
+    pattern-either:
+      - pattern: os.system(...)
+      - pattern: os.popen(...)
+      - pattern: subprocess.run(..., shell=True, ...)
+      - pattern: subprocess.Popen(..., shell=True, ...)
+      - pattern: subprocess.call(..., shell=True, ...)
+
+  - id: cyberagent-py-unsafe-eval-exec
+    languages: [python]
+    severity: ERROR
+    message: Use of dynamic code execution via eval() or exec().
+    metadata:
+      cwe: ["CWE-95: Improper Neutralization of Directives in Dynamically Evaluated Code"]
+      owasp: ["A03:2021 - Injection"]
+      confidence: HIGH
+    pattern-either:
+      - pattern: eval(...)
+      - pattern: exec(...)
+
+  - id: cyberagent-py-insecure-pickle
+    languages: [python]
+    severity: ERROR
+    message: Insecure deserialization using pickle.loads().
+    metadata:
+      cwe: ["CWE-502: Deserialization of Untrusted Data"]
+      owasp: ["A08:2021 - Software and Data Integrity Failures"]
+      confidence: HIGH
+    pattern-either:
+      - pattern: pickle.loads(...)
+      - pattern: pickle.load(...)
+
+  - id: cyberagent-py-weak-yaml-load
+    languages: [python]
+    severity: ERROR
+    message: Unsafe yaml.load() without SafeLoader.
+    metadata:
+      cwe: ["CWE-502: Deserialization of Untrusted Data"]
+      owasp: ["A08:2021 - Software and Data Integrity Failures"]
+      confidence: HIGH
+    patterns:
+      - pattern: yaml.load($DATA)
+      - pattern-not: yaml.load($DATA, Loader=yaml.SafeLoader)
+
+  - id: cyberagent-py-weak-hash-md5-sha1
+    languages: [python]
+    severity: WARNING
+    message: Weak cryptographic hash algorithm (MD5 or SHA1) used.
+    metadata:
+      cwe: ["CWE-327: Use of a Broken or Risky Cryptographic Algorithm"]
+      owasp: ["A02:2021 - Cryptographic Failures"]
+      confidence: MEDIUM
+    pattern-either:
+      - pattern: hashlib.md5(...)
+      - pattern: hashlib.sha1(...)
+
+  - id: cyberagent-py-flask-debug-true
+    languages: [python]
+    severity: WARNING
+    message: Flask debug mode enabled (debug=True).
+    metadata:
+      cwe: ["CWE-489: Active Debug Code"]
+      owasp: ["A05:2021 - Security Misconfiguration"]
+      confidence: HIGH
+    pattern: $APP.run(..., debug=True, ...)
+
+  - id: cyberagent-py-tls-verify-false
+    languages: [python]
+    severity: WARNING
+    message: TLS certificate verification disabled (verify=False).
+    metadata:
+      cwe: ["CWE-295: Improper Certificate Validation"]
+      owasp: ["A07:2021 - Identification and Authentication Failures"]
+      confidence: HIGH
+    pattern-either:
+      - pattern: requests.get(..., verify=False, ...)
+      - pattern: requests.post(..., verify=False, ...)
+
+  - id: cyberagent-js-eval
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: Use of dynamic eval() or Function constructor.
+    metadata:
+      cwe: ["CWE-95: Improper Neutralization of Directives in Dynamically Evaluated Code"]
+      owasp: ["A03:2021 - Injection"]
+      confidence: HIGH
+    pattern-either:
+      - pattern: eval(...)
+      - pattern: new Function(...)
+
+  - id: cyberagent-js-xss-innerhtml
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: Potential Cross-Site Scripting (XSS) via innerHTML assignment.
+    metadata:
+      cwe: ["CWE-79: Cross-site Scripting"]
+      owasp: ["A03:2021 - Injection"]
+      confidence: MEDIUM
+    pattern: $EL.innerHTML = $VAL
+
+  - id: cyberagent-js-sql-concat
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: Potential SQL Injection via string concatenation in query call.
+    metadata:
+      cwe: ["CWE-89: SQL Injection"]
+      owasp: ["A03:2021 - Injection"]
+      confidence: MEDIUM
+    pattern-either:
+      - pattern: $DB.query("..." + $VAR)
+      - pattern: $DB.all("..." + $VAR)
+      - pattern: $DB.get("..." + $VAR)
+
+  - id: cyberagent-js-command-exec
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: Potential command injection via child_process.exec().
+    metadata:
+      cwe: ["CWE-78: OS Command Injection"]
+      owasp: ["A03:2021 - Injection"]
+      confidence: HIGH
+    pattern: exec("..." + $VAR, ...)

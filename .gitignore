@@ -1,0 +1,48 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+backend/.venv/
+.venv/
+*.egg-info/
+.pytest_cache/
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+*.local
+npm-debug.log*
+
+# Database & runtime data
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+
+# Workspace runtime artifacts (keep structure)
+agent_workspace/scans/*
+agent_workspace/reports/*
+agent_workspace/backups/*
+agent_workspace/logs/*
+agent_workspace/temporary/*
+agent_workspace/projects/juice-shop/
+!agent_workspace/**/.gitkeep
+
+# Local downloaded tool binaries
+local_tools/*
+!local_tools/.gitkeep
+
+# Environment / Secrets
+.env
+.env.*
+!.env.example
+
+# IDE / OS
+.vscode/
+.idea/
+Thumbs.db
+Desktop.ini

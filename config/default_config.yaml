@@ -1,0 +1,29 @@
+# CyberAgent Local Security Assessment Platform - Default Configuration
+# Override values via environment variables prefixed with CYBERAGENT_
+
+ollama:
+  base_url: "http://localhost:11434"
+  default_model: "huihui_ai/dolphin3-abliterated:latest"
+  timeout_seconds: 120
+  max_retries: 2
+  max_context_chars: 12000
+
+security_policy:
+  allow_external_targets: false
+  allowed_hosts:
+    - "localhost"
+    - "127.0.0.1"
+    - "::1"
+  require_approval_for_active_scans: true
+  require_approval_for_remediation: true
+  max_concurrent_scans: 1
+  default_tool_timeout_seconds: 180
+  max_file_size_bytes: 2097152
+  redact_secrets: true
+
+server:
+  host: "127.0.0.1"
+  port: 8000
+  cors_origins:
+    - "http://localhost:5173"
+    - "http://127.0.0.1:5173"

@@ -1,0 +1,11 @@
+{
+  "name": "cyberagent-vulnerable-sample-app",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Safe local test fixture for verifying Semgrep, Gitleaks, Trivy, and dependency analyzer.",
+  "dependencies": {
+    "express": "4.16.0",
+    "lodash": "4.17.15",
+    "jsonwebtoken": "8.5.1"
+  }
+}
