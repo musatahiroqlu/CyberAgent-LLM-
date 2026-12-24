@@ -1,0 +1,75 @@
+/*
+ * Semantic, theme-dependent tokens.
+ * Dark is the default (:root and html.dark); html.light is the "Phrack on paper" theme.
+ * The *-fg tokens are the text-safe accent tones (WCAG AA on every surface of their theme).
+ */
+:root,
+html.dark {
+  color-scheme: dark;
+
+  --bg-canvas: 10 11 13;      /* #0A0B0D */
+  --bg-surface-1: 14 16 19;   /* #0E1013 */
+  --bg-surface-2: 17 19 23;   /* #111317 */
+  --bg-surface-3: 23 26 31;   /* #171A1F */
+  --line: 35 39 46;           /* #23272E */
+  --line-strong: 50 56 66;    /* #323842 */
+
+  --fg: 230 232 235;          /* #E6E8EB */
+  --fg-muted: 160 166 173;    /* #A0A6AD */
+  --fg-subtle: 125 132 142;   /* #7D848E: spec #6B7280 lifted to reach 4.5:1 */
+  --fg-on-accent: 255 255 255;
+
+  --crimson: var(--accent-crimson);
+  --crimson-bright: var(--accent-crimson-bright);
+  --crimson-dim: var(--accent-crimson-dim);
+  --crimson-fg: 229 87 111;   /* #E5576F */
+
+  --emerald: var(--accent-emerald);
+  --emerald-bright: var(--accent-emerald-bright);
+  --emerald-dim: var(--accent-emerald-dim);
+  --emerald-fg: 0 166 126;    /* #00A67E */
+
+  --sev-critical: 179 36 63;  /* #B3243F */
+  --sev-high: 217 100 42;     /* #D9642A */
+  --sev-medium: 201 162 39;   /* #C9A227 */
+  --sev-low: 59 130 160;      /* #3B82A0 */
+  --sev-info: 107 114 128;    /* #6B7280 */
+
+  --glow: 255 255 255;
+  --texture-opacity: 0.035;
+}
+
+html.light {
+  color-scheme: light;
+
+  --bg-canvas: 242 239 232;    /* #F2EFE8 paper */
+  --bg-surface-1: 247 245 240; /* #F7F5F0 */
+  --bg-surface-2: 251 250 247; /* #FBFAF7 */
+  --bg-surface-3: 233 229 220; /* #E9E5DC */
+  --line: 214 209 197;         /* #D6D1C5 */
+  --line-strong: 176 169 154;  /* #B0A99A */
+
+  --fg: 21 23 27;              /* #15171B ink */
+  --fg-muted: 63 68 76;        /* #3F444C */
+  --fg-subtle: 95 102 112;     /* #5F6670 */
+  --fg-on-accent: 255 255 255;
+
+  --crimson: 103 0 24;         /* #670018 */
+  --crimson-bright: 138 20 48; /* #8A1430: darkened for paper */
+  --crimson-dim: 240 218 223;  /* #F0DADF: tint */
+  --crimson-fg: 138 20 48;
+
+  --emerald: 0 103 79;         /* #00674F */
+  --emerald-bright: 0 122 94;  /* #007A5E */
+  --emerald-dim: 213 232 225;  /* #D5E8E1: tint */
+  --emerald-fg: 0 103 79;
+
+  --sev-critical: 138 20 48;   /* #8A1430 */
+  --sev-high: 168 71 26;       /* #A8471A */
+  --sev-medium: 138 109 15;    /* #8A6D0F */
+  --sev-low: 42 102 128;       /* #2A6680 */
+  --sev-info: 95 102 112;      /* #5F6670 */
+
+  --glow: 255 255 255;
+  --texture-opacity: 0.03;
+}
