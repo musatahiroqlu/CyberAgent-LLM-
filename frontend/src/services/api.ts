@@ -153,6 +153,12 @@ export const api = {
       '/reports/generate',
       { method: 'POST', body: JSON.stringify({ scan_id: scanId, format }) }
     ),
+  /** Reads a generated report through the existing download endpoint, as text (for preview). */
+  getReportText: async (filename: string): Promise<string> => {
+    const res = await fetch(`${BASE}/reports/download/${encodeURIComponent(filename)}`);
+    if (!res.ok) throw new Error(`Request failed (${res.status})`);
+    return res.text();
+  },
   getSettings: () => request<AppSettings>('/settings'),
   updateSettings: (body: Partial<AppSettings>) =>
     request<AppSettings>('/settings', { method: 'PATCH', body: JSON.stringify(body) }),

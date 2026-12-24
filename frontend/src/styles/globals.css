@@ -1,0 +1,193 @@
+@import './tokens.css';
+@import './themes.css';
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  * {
+    border-color: rgb(var(--line));
+  }
+
+  html {
+    font-family: var(--font-sans);
+    font-size: 14px;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  body {
+    background-color: rgb(var(--bg-canvas));
+    color: rgb(var(--fg));
+    font-size: 14px;
+    line-height: 1.5;
+    min-height: 100vh;
+  }
+
+  /* Texture: faint scanlines + grain over the whole canvas. Static, never animated. */
+  body::before {
+    content: '';
+    pointer-events: none;
+    position: fixed;
+    inset: 0;
+    z-index: 100;
+    opacity: var(--texture-opacity);
+    background-image:
+      repeating-linear-gradient(to bottom, rgb(var(--fg) / 0.9) 0 1px, transparent 1px 3px),
+      url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='140' height='140'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
+    mix-blend-mode: overlay;
+  }
+
+  h1, h2, h3, h4 {
+    font-family: var(--font-mono);
+    letter-spacing: -0.01em;
+  }
+
+  code, kbd, pre, samp {
+    font-family: var(--font-mono);
+  }
+
+  ::selection {
+    background: rgb(var(--crimson-bright) / 0.35);
+    color: rgb(var(--fg));
+  }
+
+  :focus { outline: none; }
+  :focus-visible {
+    outline: 2px solid rgb(var(--crimson-fg));
+    outline-offset: 2px;
+  }
+
+  input[type='checkbox'] { accent-color: rgb(var(--crimson-bright)); }
+
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: rgb(var(--line-strong)); border-radius: 0; }
+  ::-webkit-scrollbar-thumb:hover { background: rgb(var(--fg-subtle)); }
+}
+
+@layer components {
+  /* Uppercase monospace label: eyebrows, table headers, field labels */
+  .label-mono {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    line-height: 1.2;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: rgb(var(--fg-subtle));
+  }
+
+  /* Four corner ticks drawn with background gradients: no extra DOM. */
+  .corner-ticks {
+    --tick: rgb(var(--line-strong));
+    --tick-len: 8px;
+    background-image:
+      linear-gradient(var(--tick), var(--tick)), linear-gradient(var(--tick), var(--tick)),
+      linear-gradient(var(--tick), var(--tick)), linear-gradient(var(--tick), var(--tick)),
+      linear-gradient(var(--tick), var(--tick)), linear-gradient(var(--tick), var(--tick)),
+      linear-gradient(var(--tick), var(--tick)), linear-gradient(var(--tick), var(--tick));
+    background-repeat: no-repeat;
+    background-size:
+      var(--tick-len) 1px, 1px var(--tick-len),
+      var(--tick-len) 1px, 1px var(--tick-len),
+      var(--tick-len) 1px, 1px var(--tick-len),
+      var(--tick-len) 1px, 1px var(--tick-len);
+    background-position:
+      left -1px top -1px, left -1px top -1px,
+      right -1px top -1px, right -1px top -1px,
+      left -1px bottom -1px, left -1px bottom -1px,
+      right -1px bottom -1px, right -1px bottom -1px;
+  }
+
+  .grid-texture {
+    background-image:
+      linear-gradient(rgb(var(--fg) / 0.03) 1px, transparent 1px),
+      linear-gradient(90deg, rgb(var(--fg) / 0.03) 1px, transparent 1px);
+    background-size: 24px 24px;
+  }
+
+  .divider-dashed {
+    border: 0;
+    border-top: 1px dashed rgb(var(--line-strong));
+  }
+
+  /* Interactive lift used by buttons: 1px inner light + 1px rise */
+  .lift {
+    transition:
+      transform var(--dur-fast) var(--ease-out),
+      box-shadow var(--dur-fast) var(--ease-out),
+      background-color var(--dur-fast) var(--ease-out),
+      border-color var(--dur-fast) var(--ease-out),
+      color var(--dur-fast) var(--ease-out);
+  }
+  .lift:hover:not(:disabled):not([aria-disabled='true']) {
+    transform: translateY(-1px);
+    box-shadow: inset 0 1px 0 0 rgb(var(--glow) / 0.1);
+  }
+  .lift:active:not(:disabled) { transform: translateY(0); }
+
+  /* ---- Legacy shims: keep not-yet-migrated pages on the new palette ---- */
+  .cyber-card {
+    background: rgb(var(--bg-surface-2));
+    border: 1px solid rgb(var(--line));
+    border-radius: var(--radius-card);
+  }
+  .cyber-btn-primary {
+    @apply lift inline-flex h-8 items-center justify-center gap-2 rounded-sm border border-crimson-bright/60 bg-crimson px-3 font-mono text-xs font-medium uppercase tracking-wider text-fg-on-accent hover:bg-crimson-bright disabled:cursor-not-allowed disabled:opacity-50;
+  }
+  .cyber-btn-secondary {
+    @apply lift inline-flex h-8 items-center justify-center gap-2 rounded-sm border border-line-strong bg-transparent px-3 font-mono text-xs font-medium uppercase tracking-wider text-fg hover:border-emerald-bright/70 disabled:cursor-not-allowed disabled:opacity-50;
+  }
+  .cyber-input {
+    @apply h-8 w-full rounded-sm border border-line-strong bg-surface-1 px-2.5 text-sm text-fg placeholder:text-fg-subtle focus:border-crimson-fg focus:outline-none;
+  }
+}
+
+@layer utilities {
+  .tabular { font-variant-numeric: tabular-nums; }
+}
+
+@keyframes ca-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+@keyframes ca-indeterminate {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(250%); }
+}
+@keyframes ca-rise {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes ca-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes ca-slide-in-right {
+  from { transform: translateX(16px); opacity: 0; }
+  to { transform: translateX(0); opacity: 1; }
+}
+@keyframes ca-blink {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0; }
+}
+
+.animate-ca-pulse { animation: ca-pulse 1.6s ease-in-out infinite; }
+.animate-ca-indeterminate { animation: ca-indeterminate 1.4s var(--ease-out) infinite; }
+.animate-ca-rise { animation: ca-rise 180ms var(--ease-out) both; }
+.animate-ca-fade { animation: ca-fade 150ms ease-out both; }
+.animate-ca-slide-in-right { animation: ca-slide-in-right 180ms var(--ease-out) both; }
+.animate-ca-blink { animation: ca-blink 1s steps(1) infinite; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  .lift:hover:not(:disabled) { transform: none; }
+  body::before { display: none; }
+}
