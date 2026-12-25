@@ -76,7 +76,7 @@ CyberAgent/
 ### 2. Backend Setup (PowerShell)
 
 ```powershell
-cd C:\Users\moses\Desktop\CyberAgent\backend
+cd C:\Users\user\Desktop\CyberAgent\backend
 & "$env:LOCALAPPDATA\Programs\Python\Python312\python.exe" -m venv .venv
 .\.venv\Scripts\python.exe -m pip install --upgrade pip
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
@@ -91,7 +91,7 @@ Run backend tests:
 ### 3. Frontend Setup (PowerShell)
 
 ```powershell
-cd C:\Users\moses\Desktop\CyberAgent\frontend
+cd C:\Users\user\Desktop\CyberAgent\frontend
 npm install
 npm run build
 ```
