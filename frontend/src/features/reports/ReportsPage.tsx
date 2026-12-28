@@ -3,9 +3,10 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { Download, Eye, FilePlus2 } from 'lucide-react';
 import { api } from '../../services/api';
 import type { ReportItem } from '../../types';
+import { EXTERNAL_RUN_DONE, loadExternalRuns, type ExternalRunWithTarget } from '../../lib/externalRuns';
 import { useAsync } from '../../lib/hooks/useAsync';
 import { usePageSearch } from '../../lib/pageSearch';
-import { errorMessage, parseDate, relativeTime, scanCode } from '../../lib/format';
+import { errorMessage, externalRunCode, parseDate, relativeTime, scanCode } from '../../lib/format';
 import { isScanFinished } from '../../lib/scanPipeline';
 import { cn } from '../../lib/cn';
 import {
@@ -39,10 +40,15 @@ const FORMATS: { id: Format; label: string; desc: string }[] = [
   { id: 'markdown', label: 'Markdown', desc: 'For wikis, PRs and chat.' },
 ];
 
-const scanIdOf = (filename: string): number | null => {
-  const m = /cyberagent_scan_(\d+)_/.exec(filename);
-  return m ? Number(m[1]) : null;
-};
+/** Which scan a report was built from: a local scan or an external scan run. */
+function sourceOf(r: ReportItem): { kind: 'local' | 'external'; id: number } | null {
+  if (r.source_id) return { kind: r.kind ?? 'local', id: r.source_id };
+  const m = /cyberagent_(scan|external)_(\d+)_/.exec(r.filename);
+  return m ? { kind: m[1] === 'external' ? 'external' : 'local', id: Number(m[2]) } : null;
+}
+
+const sourceCode = (src: { kind: 'local' | 'external'; id: number }) => (src.kind === 'external' ? externalRunCode(src.id) : scanCode(src.id));
+
 
 const sizeLabel = (b: number) => (b < 1024 ? `${b} B` : b < 1024 * 1024 ? `${(b / 1024).toFixed(1)} KB` : `${(b / 1024 / 1024).toFixed(1)} MB`);
 const downloadUrl = (f: string) => `/api/reports/download/${encodeURIComponent(f)}`;
@@ -107,14 +113,16 @@ function Preview({ report, onClose }: { report: ReportItem | null; onClose: () =
 export function ReportsPage() {
   const { toast } = useToast();
   const [params, setParams] = useSearchParams();
-  const data = useAsync(() => Promise.all([api.getReports(), api.getScans()]), []);
+  const data = useAsync(() => Promise.all([api.getReports(), api.getScans(), loadExternalRuns().catch(() => [] as ExternalRunWithTarget[])]), []);
   const reports = data.data?.[0] ?? [];
+  const runs = data.data?.[2] ?? [];
   // Newest first; the modal defaults to the newest finished scan.
   const scans = useMemo(() => [...(data.data?.[1] ?? [])].sort((a, b) => (parseDate(b.created_at)?.getTime() ?? 0) - (parseDate(a.created_at)?.getTime() ?? 0)), [data.data]);
 
-  const wantedScan = params.get('scan_id') ? Number(params.get('scan_id')) : null;
-  const [modalOpen, setModalOpen] = useState(wantedScan !== null);
-  const [scanId, setScanId] = useState<number | null>(wantedScan);
+  // Modal source: 's:<scan id>' (local scan) or 'x:<run id>' (external scan run).
+  const wantedSource = params.get('scan_id') ? `s:${params.get('scan_id')}` : params.get('external_scan_id') ? `x:${params.get('external_scan_id')}` : null;
+  const [modalOpen, setModalOpen] = useState(wantedSource !== null);
+  const [source, setSource] = useState<string | null>(wantedSource);
   const [format, setFormat] = useState<Format>('html');
   const [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState<ReportItem | null>(null);
@@ -124,27 +132,37 @@ export function ReportsPage() {
   usePageSearch(searchRef);
 
   useEffect(() => {
-    if (scanId === null && scans.length > 0) setScanId((scans.find(isScanFinished) ?? scans[0]).id);
-  }, [scans, scanId]);
+    if (source !== null) return;
+    if (scans.length > 0) setSource(`s:${(scans.find(isScanFinished) ?? scans[0]).id}`);
+    else if (runs.length > 0) setSource(`x:${(runs.find((r) => EXTERNAL_RUN_DONE.has(r.status)) ?? runs[0]).id}`);
+  }, [scans, runs, source]);
 
   const rows = useMemo(
     () =>
       reports.filter(
-        (r) => (formats.length === 0 || formats.includes(r.format as FileFormat)) && (!q.trim() || r.filename.toLowerCase().includes(q.trim().toLowerCase()) || String(scanIdOf(r.filename)) === q.trim().replace('#', ''))
+        (r) => {
+          const src = sourceOf(r);
+          const needle = q.trim().toLowerCase();
+          return (
+            (formats.length === 0 || formats.includes(r.format as FileFormat)) &&
+            (!needle || r.filename.toLowerCase().includes(needle) || String(src?.id) === needle.replace('#', '') || (src !== null && sourceCode(src).toLowerCase().includes(needle)))
+          );
+        }
       ),
     [reports, formats, q]
   );
 
   const generate = async () => {
-    if (scanId === null) return;
+    if (source === null) return;
+    const id = Number(source.slice(2));
     setBusy(true);
     try {
-      const res = await api.generateReport(scanId, format);
+      const res = await api.generateReport(source.startsWith('x:') ? { external_scan_id: id } : { scan_id: id }, format);
       setModalOpen(false);
-      if (params.get('scan_id')) setParams({}, { replace: true });
+      if (params.get('scan_id') || params.get('external_scan_id')) setParams({}, { replace: true });
       toast({ tone: 'success', title: 'Report generated', message: res.filename });
       const list = await api.getReports();
-      data.setData((prev) => [list, prev?.[1] ?? scans]);
+      data.setData((prev) => [list, prev?.[1] ?? scans, prev?.[2] ?? runs]);
       const created = list.find((r) => r.filename === res.filename);
       if (created) setPreview(created);
     } catch (e) {
@@ -162,16 +180,22 @@ export function ReportsPage() {
       width: 'w-28',
       mono: true,
       cell: (r) => {
-        const id = scanIdOf(r.filename);
-        return id ? (
-          <Link to={`/scans/${id}`} onClick={(e) => e.stopPropagation()} className="text-fg-muted hover:text-crimson-fg">
-            {scanCode(id)}
+        const src = sourceOf(r);
+        if (!src) return '—';
+        return (
+          <Link
+            to={src.kind === 'external' ? '/external-scans' : `/scans/${src.id}`}
+            onClick={(e) => e.stopPropagation()}
+            className="text-fg-muted hover:text-crimson-fg"
+          >
+            {sourceCode(src)}
           </Link>
-        ) : (
-          '—'
         );
       },
-      sortValue: (r) => scanIdOf(r.filename) ?? 0,
+      sortValue: (r) => {
+        const src = sourceOf(r);
+        return src ? `${src.kind}-${String(src.id).padStart(8, '0')}` : '';
+      },
     },
     { key: 'format', header: 'Format', width: 'w-24', cell: (r) => <Badge tone="outline">{r.format}</Badge>, sortValue: (r) => r.format },
     { key: 'size', header: 'Size', width: 'w-24', align: 'right', mono: true, cell: (r) => <span className="text-fg-muted">{sizeLabel(r.size_bytes)}</span>, sortValue: (r) => r.size_bytes },
@@ -199,7 +223,7 @@ export function ReportsPage() {
         title="Reports"
         description="Generated assessment reports with redacted evidence. Files live in agent_workspace/reports/."
         actions={
-          <Button variant="primary" leadingIcon={<FilePlus2 />} disabled={scans.length === 0} onClick={() => setModalOpen(true)}>
+          <Button variant="primary" leadingIcon={<FilePlus2 />} disabled={scans.length === 0 && runs.length === 0} onClick={() => setModalOpen(true)}>
             New report
           </Button>
         }
@@ -213,9 +237,9 @@ export function ReportsPage() {
         <EmptyState
           code="0 REPORTS"
           title="No reports yet"
-          description={scans.length ? 'Generate one from any finished scan.' : 'Run a scan first; reports are built from scan results.'}
+          description={scans.length || runs.length ? 'Generate one from any finished local scan or external scan run.' : 'Run a scan first; reports are built from scan results.'}
           action={
-            scans.length > 0 && (
+            (scans.length > 0 || runs.length > 0) && (
               <Button variant="primary" leadingIcon={<FilePlus2 />} onClick={() => setModalOpen(true)}>
                 New report
               </Button>
@@ -228,7 +252,7 @@ export function ReportsPage() {
               setFormats([]);
               setQ('');
             }} trailing={<span className="font-mono text-2xs tabular text-fg-subtle">{rows.length}/{reports.length}</span>}>
-            <SearchInput ref={searchRef} value={q} onChange={setQ} shortcut="/" label="Search reports" placeholder="file name or scan #" className="w-full sm:w-64" />
+            <SearchInput ref={searchRef} value={q} onChange={setQ} shortcut="/" label="Search reports" placeholder="file name, SCN- or EXT-" className="w-full sm:w-64" />
             <FilterChips<FileFormat> label="Format" selected={formats} onChange={setFormats} options={[{ value: 'html', label: 'html' }, { value: 'json', label: 'json' }, { value: 'md', label: 'md' }]} />
           </FilterBar>
           <Table
@@ -254,7 +278,7 @@ export function ReportsPage() {
             <Button variant="ghost" onClick={() => setModalOpen(false)}>
               Cancel
             </Button>
-            <Button variant="primary" loading={busy} disabled={scanId === null} onClick={generate}>
+            <Button variant="primary" loading={busy} disabled={source === null} onClick={generate}>
               Generate
             </Button>
           </>
@@ -263,12 +287,25 @@ export function ReportsPage() {
         <div className="flex flex-col gap-4">
           <Field label="Scan">
             {({ id }) => (
-              <Select id={id} value={scanId ?? ''} onChange={(e) => setScanId(e.target.value ? Number(e.target.value) : null)}>
-                {scans.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {scanCode(s.id)} · {s.project_name ?? ''} · {s.findings_count} findings · {s.status}
-                  </option>
-                ))}
+              <Select id={id} value={source ?? ''} onChange={(e) => setSource(e.target.value || null)}>
+                {scans.length > 0 && (
+                  <optgroup label="Local project scans">
+                    {scans.map((s) => (
+                      <option key={`s${s.id}`} value={`s:${s.id}`}>
+                        {scanCode(s.id)} · {s.project_name ?? ''} · {s.findings_count} findings · {s.status}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                {runs.length > 0 && (
+                  <optgroup label="External scan runs">
+                    {runs.map((r) => (
+                      <option key={`x${r.id}`} value={`x:${r.id}`}>
+                        {externalRunCode(r.id)} · {r.target_name} · {r.profile} · {r.findings_count} findings · {r.status}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
               </Select>
             )}
           </Field>

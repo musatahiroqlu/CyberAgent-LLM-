@@ -2,11 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Play, RefreshCw, Wrench, X } from 'lucide-react';
 import { api } from '../../services/api';
-import type { Finding, Severity } from '../../types';
+import type { Finding, FindingSource, Severity } from '../../types';
 import { useAsync } from '../../lib/hooks/useAsync';
 import { usePageSearch } from '../../lib/pageSearch';
 import { triageLabel } from '../../lib/aiAnalysis';
-import { errorMessage, findingCode, formatLocation, parseDate, plural, scanCode } from '../../lib/format';
+import { errorMessage, formatLocation, parseDate, plural, scanCode } from '../../lib/format';
+import { codeOf, findingKey, fromExternal, isExternal } from '../../lib/findingSource';
 import { SEVERITIES, severityMeta } from '../../lib/severity';
 import { cn } from '../../lib/cn';
 import {
@@ -65,7 +66,10 @@ const COLUMNS: Column<Finding>[] = [
           <span className="truncate text-fg">{f.title}</span>
           {f.occurrence_count > 1 && <span className="shrink-0 font-mono text-2xs text-fg-subtle">×{f.occurrence_count}</span>}
         </div>
-        <div className="font-mono text-2xs text-fg-subtle">{findingCode(f.id)}</div>
+        <div className="truncate font-mono text-2xs text-fg-subtle">
+          {codeOf(f)}
+          {isExternal(f) && <span className="text-fg-muted"> · external · {f.target_name ?? f.target_value}</span>}
+        </div>
       </div>
     ),
     sortValue: (f) => f.title,
@@ -113,6 +117,7 @@ export function FindingsPage() {
   const [params, setParams] = useSearchParams();
   const scanFilter = params.get('scan_id') ?? '';
   const openId = params.get('id');
+  const openXid = params.get('xid');
 
   const qParam = params.get('q') ?? '';
   const [search, setSearch] = useState(qParam);
@@ -120,6 +125,11 @@ export function FindingsPage() {
   const [severities, setSeverities] = useState<Severity[]>(() => (params.get('severity') ?? '').split(',').filter(isSeverity));
   const [status, setStatus] = useState(() => params.get('status') ?? '');
   const [tool, setTool] = useState('');
+  const [source, setSource] = useState<'' | FindingSource>(() => {
+    const v = params.get('source');
+    return v === 'local' || v === 'external' ? v : '';
+  });
+  const [externalError, setExternalError] = useState<string | null>(null);
   const [since, setSince] = useState<Since>('all');
   const [selected, setSelected] = useState<Set<RowKey>>(new Set());
   const [bulkBusy, setBulkBusy] = useState(false);
@@ -132,7 +142,26 @@ export function FindingsPage() {
     if (qParam) setSearch(qParam);
   }, [qParam]);
 
-  const findings = useAsync(() => api.getFindings({ scan_id: scanFilter || undefined, search: debounced || undefined }), [scanFilter, debounced]);
+  // Local findings plus, unless the page is narrowed to one local scan, every target's
+  // latest external-scan findings. An external failure must not hide local results.
+  const findings = useAsync(async () => {
+    const [local, external] = await Promise.all([
+      api.getFindings({ scan_id: scanFilter || undefined, search: debounced || undefined }),
+      scanFilter
+        ? Promise.resolve([])
+        : api.getExternalFindings({ search: debounced || undefined }).then(
+            (rows) => {
+              setExternalError(null);
+              return rows.map(fromExternal);
+            },
+            (e: unknown) => {
+              setExternalError(errorMessage(e));
+              return [] as Finding[];
+            }
+          ),
+    ]);
+    return [...local, ...external];
+  }, [scanFilter, debounced]);
   const all = findings.data ?? [];
 
   const tools = useMemo(() => [...new Set(all.map((f) => f.detection_tool))].sort(), [all]);
@@ -144,24 +173,26 @@ export function FindingsPage() {
         (severities.length === 0 || severities.includes(f.severity)) &&
         (!status || f.status === status) &&
         (!tool || f.detection_tool === tool) &&
+        (!source || (source === 'external') === isExternal(f)) &&
         (cutoff === null || (parseDate(f.created_at)?.getTime() ?? 0) >= cutoff)
     );
-  }, [all, severities, status, tool, since]);
+  }, [all, severities, status, tool, source, since]);
 
   // Drop selections that are no longer visible.
   useEffect(() => {
     setSelected((prev) => {
-      const visible = new Set<RowKey>(rows.map((r) => r.id));
+      const visible = new Set<RowKey>(rows.map(findingKey));
       const next = new Set([...prev].filter((k) => visible.has(k)));
       return next.size === prev.size ? prev : next;
     });
   }, [rows]);
 
-  const activeFilters = severities.length + (status ? 1 : 0) + (tool ? 1 : 0) + (since !== 'all' ? 1 : 0) + (search ? 1 : 0);
+  const activeFilters = severities.length + (status ? 1 : 0) + (tool ? 1 : 0) + (source ? 1 : 0) + (since !== 'all' ? 1 : 0) + (search ? 1 : 0);
   const clearFilters = () => {
     setSeverities([]);
     setStatus('');
     setTool('');
+    setSource('');
     setSince('all');
     setSearch('');
   };
@@ -181,20 +212,46 @@ export function FindingsPage() {
     [setParams]
   );
 
-  const current = openId ? all.find((f) => String(f.id) === openId) ?? null : null;
+  const current =
+    (openXid ? all.find((f) => isExternal(f) && String(f.id) === openXid) : openId ? all.find((f) => !isExternal(f) && String(f.id) === openId) : undefined) ?? null;
 
-  const replaceFinding = (f: Finding) => findings.setData((prev) => (prev ?? []).map((x) => (x.id === f.id ? f : x)));
+  const openFinding = (f: Finding) =>
+    setParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        next.delete(isExternal(f) ? 'id' : 'xid');
+        next.set(isExternal(f) ? 'xid' : 'id', String(f.id));
+        return next;
+      },
+      { replace: true }
+    );
+  const closeFinding = () =>
+    setParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        next.delete('id');
+        next.delete('xid');
+        return next;
+      },
+      { replace: true }
+    );
+
+  const replaceFinding = (f: Finding) => findings.setData((prev) => (prev ?? []).map((x) => (findingKey(x) === findingKey(f) ? f : x)));
 
   const bulkSetStatus = async (next: string) => {
-    const ids = [...selected].map(Number);
-    if (ids.length === 0) return;
+    const targets = all.filter((f) => selected.has(findingKey(f)));
+    if (targets.length === 0) return;
     setBulkBusy(true);
-    const results = await Promise.allSettled(ids.map((id) => api.updateFinding(id, { status: next })));
+    const results = await Promise.allSettled(
+      targets.map((f) =>
+        isExternal(f) ? api.updateExternalFinding(f.id, { status: next }).then(fromExternal) : api.updateFinding(f.id, { status: next })
+      )
+    );
     const ok = results.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []));
     const failed = results.length - ok.length;
     findings.setData((prev) => {
-      const map = new Map(ok.map((f) => [f.id, f]));
-      return (prev ?? []).map((f) => map.get(f.id) ?? f);
+      const map = new Map(ok.map((f) => [findingKey(f), f]));
+      return (prev ?? []).map((f) => map.get(findingKey(f)) ?? f);
     });
     setBulkBusy(false);
     if (failed === 0) {
@@ -210,7 +267,11 @@ export function FindingsPage() {
     <PageHeader
       eyebrow={scanFilter ? `analysis // findings // ${scanCode(Number(scanFilter))}` : 'analysis // findings'}
       title="Findings"
-      description={scanFilter ? `Deduplicated findings from ${scanCode(Number(scanFilter))}.` : 'Triage, verify and remediate normalised tool findings across every project.'}
+      description={
+        scanFilter
+          ? `Deduplicated findings from ${scanCode(Number(scanFilter))}.`
+          : 'Triage, verify and remediate findings from local project scans and the latest run of each external target.'
+      }
       actions={
         <>
           <IconButton label="Refresh findings" icon={<RefreshCw className={findings.refreshing ? 'animate-spin' : undefined} />} onClick={() => void findings.reload()} />
@@ -276,6 +337,7 @@ export function FindingsPage() {
             trailing={
               <span className="font-mono text-2xs tabular text-fg-subtle">
                 {rows.length}/{all.length} shown{findings.error ? ' · refresh failed' : ''}
+                {externalError ? ' · external findings unavailable' : ''}
               </span>
             }
           >
@@ -314,6 +376,15 @@ export function FindingsPage() {
                 ))}
               </Select>
             </div>
+            {!scanFilter && (
+              <div className="w-36">
+                <Select aria-label="Source" value={source} onChange={(e) => setSource(e.target.value as '' | FindingSource)}>
+                  <option value="">any source</option>
+                  <option value="local">local projects</option>
+                  <option value="external">external targets</option>
+                </Select>
+              </div>
+            )}
             <div className="w-32">
               <Select aria-label="First seen" value={since} onChange={(e) => setSince(e.target.value as Since)}>
                 <option value="all">any time</option>
@@ -328,11 +399,11 @@ export function FindingsPage() {
             label="Findings"
             columns={COLUMNS}
             rows={rows}
-            rowKey={(f) => f.id}
+            rowKey={findingKey}
             selected={selected}
             onSelectedChange={setSelected}
-            activeKey={current?.id ?? null}
-            onRowClick={(f) => setParam('id', String(f.id))}
+            activeKey={current ? findingKey(current) : null}
+            onRowClick={openFinding}
             initialSort={{ key: 'severity', dir: 'desc' }}
             dense
             virtualize={{ rowHeight: 49 }}
@@ -395,7 +466,7 @@ export function FindingsPage() {
         </div>
       )}
 
-      <FindingDrawer finding={current} onClose={() => setParam('id', null)} onChanged={replaceFinding} />
+      <FindingDrawer finding={current} onClose={closeFinding} onChanged={replaceFinding} />
     </div>
   );
 }

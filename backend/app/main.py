@@ -15,6 +15,7 @@ from app.api.routes import router
 from app.core.config import settings
 from app.core.logging_utils import logger
 from app.database.session import SessionLocal, init_db
+from app.services.recovery import recover_interrupted_work
 from app.services.websocket_manager import ws_manager
 from app.tools.manager import ToolManager
 
@@ -26,9 +27,13 @@ async def lifespan(app: FastAPI):
     ws_manager.bind_loop(asyncio.get_running_loop())
     db = SessionLocal()
     try:
-        ToolManager().sync_inventory(db)
+        recovered = recover_interrupted_work(db)
+        if any(recovered.values()):
+            logger.warning("Closed out work interrupted by the last shutdown: %s", recovered)
+        if not settings.skip_startup_tool_sync:
+            ToolManager().sync_inventory(db)
     except Exception as exc:
-        logger.warning("Initial tool inventory sync warning: %s", exc)
+        logger.warning("Startup maintenance warning: %s", exc)
     finally:
         db.close()
     logger.info("CyberAgent backend started on http://%s:%s", settings.host, settings.port)

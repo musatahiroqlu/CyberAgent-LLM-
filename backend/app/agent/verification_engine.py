@@ -5,7 +5,13 @@ from typing import Optional
 
 from sqlalchemy.orm import Session
 
-from app.models.entities import Finding, Project, RemediationProposal, Scan, VerificationResult
+from app.models.entities import (
+    Finding,
+    Project,
+    RemediationProposal,
+    Scan,
+    VerificationResult,
+)
 from app.security.policy import SecurityPolicyManager
 from app.services.audit import record_audit_event
 from app.tools.manager import ToolManager

@@ -7,11 +7,14 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.agent.finding_analyzer import FindingAnalyzer, VulnerabilityPrioritizer
 from app.agent.ollama_client import OllamaClient
 from app.agent.planner import SecurityPlanner
+from app.core.cancellation import cancellation_scope
+from app.core.config import settings
 from app.core.logging_utils import logger
 from app.database.session import SessionLocal
 from app.models.entities import Finding, Project, Scan, ScanTask, Target
@@ -34,7 +37,12 @@ class AgentOrchestrator:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._active_scan_id: Optional[int] = None
-        self._cancel_requested: bool = False
+        # Set by request_cancel; bound into each tool run so subprocesses are killed promptly.
+        self._cancel_event = threading.Event()
+
+    @property
+    def _cancel_requested(self) -> bool:
+        return self._cancel_event.is_set()
 
     def is_running(self) -> bool:
         return self._active_scan_id is not None
@@ -44,7 +52,7 @@ class AgentOrchestrator:
 
     def request_cancel(self, scan_id: int) -> bool:
         if self._active_scan_id == scan_id:
-            self._cancel_requested = True
+            self._cancel_event.set()
             return True
         return False
 
@@ -149,7 +157,7 @@ class AgentOrchestrator:
             )
 
             self._active_scan_id = scan.id
-            self._cancel_requested = False
+            self._cancel_event.clear()
 
             thread = threading.Thread(
                 target=self._run_scan_worker,
@@ -171,69 +179,77 @@ class AgentOrchestrator:
             scan_id=scan_id,
         )
 
-    def _persist_finding(
+    def _persist_findings(
         self,
         db: Session,
         *,
         project_id: int,
         scan_id: int,
-        nf: NormalizedFinding,
-    ) -> Finding:
-        fp = nf.compute_fingerprint()
-        # Deduplicate within the same project (update occurrence count if open)
-        existing = (
-            db.query(Finding)
-            .filter(Finding.project_id == project_id, Finding.fingerprint == fp, Finding.scan_id == scan_id)
-            .first()
-        )
-        if existing:
-            existing.occurrence_count += 1
-            db.commit()
-            return existing
+        findings: List[NormalizedFinding],
+    ) -> List[Finding]:
+        """Persist one tool's findings in a single transaction.
 
-        prior = (
-            db.query(Finding)
-            .filter(Finding.project_id == project_id, Finding.fingerprint == fp)
-            .order_by(Finding.id.desc())
-            .first()
+        Duplicates inside this scan bump occurrence_count on the existing row; the
+        occurrence count across earlier scans of the project is read with one grouped
+        query instead of two queries per finding.
+        """
+        if not findings:
+            return []
+        fps = [nf.compute_fingerprint() for nf in findings]
+        prior_counts = dict(
+            db.query(Finding.fingerprint, func.max(Finding.occurrence_count))
+            .filter(Finding.project_id == project_id, Finding.fingerprint.in_(set(fps)), Finding.scan_id != scan_id)
+            .group_by(Finding.fingerprint)
+            .all()
         )
-        occurrence = (prior.occurrence_count + 1) if prior else 1
-        priority = VulnerabilityPrioritizer.compute_priority_score(
-            severity=nf.severity,
-            confidence=nf.confidence,
-            cvss_score=nf.cvss_score,
-            cwe_id=nf.cwe_id,
-            occurrence_count=occurrence,
-        )
+        in_scan: Dict[str, Finding] = {
+            f.fingerprint: f
+            for f in db.query(Finding).filter(Finding.scan_id == scan_id, Finding.fingerprint.in_(set(fps))).all()
+        }
 
-        finding = Finding(
-            project_id=project_id,
-            scan_id=scan_id,
-            fingerprint=fp,
-            title=redact_text(nf.title)[:300],
-            severity=nf.severity,
-            cvss_score=nf.cvss_score,
-            confidence=nf.confidence,
-            cwe_id=nf.cwe_id,
-            owasp_category=nf.owasp_category,
-            affected_location=redact_text(nf.affected_location)[:500],
-            line_number=nf.line_number,
-            evidence=redact_text(nf.evidence),
-            detection_tool=nf.detection_tool,
-            rule_id=nf.rule_id,
-            technical_explanation=redact_text(nf.technical_explanation),
-            potential_impact=redact_text(nf.potential_impact),
-            recommended_remediation=redact_text(nf.recommended_remediation),
-            is_ai_hypothesis=nf.is_ai_hypothesis,
-            priority_score=priority,
-            status="open",
-            verification_status="unverified",
-            occurrence_count=occurrence,
-        )
-        db.add(finding)
+        created: List[Finding] = []
+        for fp, nf in zip(fps, findings):
+            existing = in_scan.get(fp)
+            if existing is not None:
+                existing.occurrence_count += 1
+                continue
+            occurrence = int(prior_counts.get(fp) or 0) + 1
+            priority = VulnerabilityPrioritizer.compute_priority_score(
+                severity=nf.severity,
+                confidence=nf.confidence,
+                cvss_score=nf.cvss_score,
+                cwe_id=nf.cwe_id,
+                occurrence_count=occurrence,
+            )
+            finding = Finding(
+                project_id=project_id,
+                scan_id=scan_id,
+                fingerprint=fp,
+                title=redact_text(nf.title)[:300],
+                severity=nf.severity,
+                cvss_score=nf.cvss_score,
+                confidence=nf.confidence,
+                cwe_id=nf.cwe_id,
+                owasp_category=nf.owasp_category,
+                affected_location=redact_text(nf.affected_location)[:500],
+                line_number=nf.line_number,
+                evidence=redact_text(nf.evidence),
+                detection_tool=nf.detection_tool,
+                rule_id=nf.rule_id,
+                technical_explanation=redact_text(nf.technical_explanation),
+                potential_impact=redact_text(nf.potential_impact),
+                recommended_remediation=redact_text(nf.recommended_remediation),
+                is_ai_hypothesis=nf.is_ai_hypothesis,
+                priority_score=priority,
+                status="open",
+                verification_status="unverified",
+                occurrence_count=occurrence,
+            )
+            db.add(finding)
+            in_scan[fp] = finding
+            created.append(finding)
         db.commit()
-        db.refresh(finding)
-        return finding
+        return created
 
     def _run_scan_worker(self, scan_id: int, allow_external: bool, run_ai_analysis: bool) -> None:
         started_monotonic = time.monotonic()
@@ -249,7 +265,7 @@ class AgentOrchestrator:
             policy = SecurityPolicyManager(allow_external_targets=allow_external)
             tool_manager = ToolManager(policy)
             timeout_sec = int(get_setting(db, "default_tool_timeout_seconds", "180"))
-            ollama_url = get_setting(db, "ollama_base_url", "http://localhost:11434")
+            ollama_url = get_setting(db, "ollama_base_url", settings.ollama_base_url)
             ollama_model = get_setting(db, "ollama_default_model", "")
             ollama_client = OllamaClient(base_url=ollama_url, model=ollama_model)
             analyzer = FindingAnalyzer(ollama_client)
@@ -318,13 +334,14 @@ class AgentOrchestrator:
                     live_lines.append(line)
                     self._emit(scan_id, "log", task_id=_tid, tool_name=_tname, line=line)
 
-                result = tool.run(
-                    target=target_for_tool,
-                    intensity=scan.intensity,
-                    timeout_seconds=timeout_sec,
-                    active_approved=scan.active_scan_approved,
-                    log_cb=on_log,
-                )
+                with cancellation_scope(self._cancel_event):
+                    result = tool.run(
+                        target=target_for_tool,
+                        intensity=scan.intensity,
+                        timeout_seconds=timeout_sec,
+                        active_approved=scan.active_scan_approved,
+                        log_cb=on_log,
+                    )
 
                 task.command_summary = result.command_summary
                 task.log_output = redact_text(result.log_output or "\n".join(live_lines))[:15000]
@@ -332,12 +349,9 @@ class AgentOrchestrator:
                 task.completed_at = datetime.now(timezone.utc)
 
                 if result.success:
-                    saved_count = 0
-                    for nf in result.findings:
-                        finding = self._persist_finding(
-                            db, project_id=project.id, scan_id=scan_id, nf=nf
-                        )
-                        saved_count += 1
+                    saved = self._persist_findings(db, project_id=project.id, scan_id=scan_id, findings=result.findings)
+                    saved_count = len(saved)
+                    for finding in saved:
                         self._emit(
                             scan_id,
                             "finding_discovered",
@@ -353,6 +367,9 @@ class AgentOrchestrator:
                     task.findings_found = saved_count
                     completed_ok += 1
                     total_findings += saved_count
+                elif self._cancel_requested:
+                    task.status = "skipped"
+                    task.error_message = "Stopped by user request."
                 else:
                     task.status = "failed"
                     task.error_message = redact_text(result.error_message or "Tool execution failed.")
@@ -489,7 +506,7 @@ class AgentOrchestrator:
             db.close()
             with self._lock:
                 self._active_scan_id = None
-                self._cancel_requested = False
+                self._cancel_event.clear()
 
 
 orchestrator = AgentOrchestrator()

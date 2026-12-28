@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { Play, Square, Terminal } from 'lucide-react';
+import { FileText, ListFilter, Play, Square, Terminal } from 'lucide-react';
 import { api } from '../services/api';
 import type { ExternalScanRun, ExternalTargetItem, ToolStatus } from '../types';
 import { PageHeader, SeverityBadge, StatusBadge } from '../components/ui/Badges';
+import { ButtonLink } from '../components/ui';
 
 export function ExternalScansPage() {
   const [targets, setTargets] = useState<ExternalTargetItem[]>([]);
@@ -232,6 +233,14 @@ export function ExternalScansPage() {
             <h2 className="text-sm font-semibold text-foreground">
               Scan Results ({activeRun.findings?.length ?? activeRun.findings_count})
             </h2>
+            <div className="ml-auto mr-2 flex items-center gap-2">
+              <ButtonLink to="/findings?source=external" variant="ghost" size="sm" leadingIcon={<ListFilter />}>
+                Triage in Findings
+              </ButtonLink>
+              <ButtonLink to={`/reports?external_scan_id=${activeRun.id}`} variant="secondary" size="sm" leadingIcon={<FileText />}>
+                Report
+              </ButtonLink>
+            </div>
             {history.length > 1 && (
               <select
                 className="cyber-input w-48 py-1 text-xs"
@@ -246,6 +255,10 @@ export function ExternalScansPage() {
               </select>
             )}
           </div>
+
+          {activeRun.summary_text && (
+            <p className="whitespace-pre-wrap border-l-2 border-line-strong pl-3 text-xs leading-relaxed text-muted">{activeRun.summary_text}</p>
+          )}
 
           {!activeRun.findings || activeRun.findings.length === 0 ? (
             <div className="py-6 text-center text-xs text-muted">No findings recorded for this scan.</div>

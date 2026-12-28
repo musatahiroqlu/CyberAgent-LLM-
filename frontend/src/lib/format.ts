@@ -8,6 +8,15 @@ export function findingCode(id: number): string {
   return `F-${String(id).padStart(4, '0')}`;
 }
 
+/** External-scan findings have their own id space, shown with an X prefix. */
+export function externalFindingCode(id: number): string {
+  return `XF-${String(id).padStart(4, '0')}`;
+}
+
+export function externalRunCode(id: number): string {
+  return `EXT-${String(id).padStart(4, '0')}`;
+}
+
 export function formatDuration(seconds: number | null | undefined): string {
   if (seconds === null || seconds === undefined || !Number.isFinite(seconds)) return '—';
   if (seconds < 1) return `${Math.round(seconds * 1000)}ms`;

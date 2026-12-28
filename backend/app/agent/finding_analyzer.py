@@ -9,7 +9,6 @@ from app.agent.ollama_client import OllamaClient, OllamaError
 from app.core.logging_utils import logger
 from app.security.redactor import redact_text
 
-
 _SEVERITY_WEIGHT = {
     "Critical": 95.0,
     "High": 75.0,

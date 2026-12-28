@@ -3,8 +3,8 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Any, Dict, List, Literal, Optional
-from pydantic import BaseModel, ConfigDict, Field
 
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 SeverityLiteral = Literal["Critical", "High", "Medium", "Low", "Informational"]
 FindingStatusLiteral = Literal[
@@ -153,6 +153,38 @@ class FindingUpdate(BaseModel):
     recommended_remediation: Optional[str] = None
 
 
+class ExternalFindingRead(BaseModel):
+    """An external-scan finding in the same field vocabulary as FindingRead."""
+    id: int
+    source: Literal["external"] = "external"
+    target_id: int
+    target_name: Optional[str] = None
+    target_value: Optional[str] = None
+    scan_id: int
+    fingerprint: str
+    title: str
+    severity: str
+    confidence: str
+    cwe_id: Optional[str]
+    owasp_category: Optional[str]
+    affected_location: str
+    evidence: str
+    detection_tool: str
+    technical_explanation: str
+    recommended_remediation: str
+    ai_analysis: Dict[str, Any] = Field(default_factory=dict)
+    is_ai_hypothesis: bool
+    priority_score: Optional[float]
+    status: str
+    occurrence_count: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class ExternalFindingUpdate(BaseModel):
+    status: Optional[FindingStatusLiteral] = None
+
+
 # --- Remediation & Verification ---
 
 class RemediationGenerateRequest(BaseModel):
@@ -199,6 +231,10 @@ class AnalystChatRequest(BaseModel):
     project_id: Optional[int] = None
     scan_id: Optional[int] = None
     finding_id: Optional[int] = None
+    # External scope; when any is set the answer is grounded in external findings only.
+    external_target_id: Optional[int] = None
+    external_scan_id: Optional[int] = None
+    external_finding_id: Optional[int] = None
 
 
 class AnalystChatResponse(BaseModel):
@@ -272,5 +308,13 @@ class SettingsUpdateRequest(BaseModel):
 
 
 class ReportCreateRequest(BaseModel):
-    scan_id: int
+    """Exactly one of scan_id (local scan) or external_scan_id (external scan run)."""
+    scan_id: Optional[int] = None
+    external_scan_id: Optional[int] = None
     format: Literal["html", "json", "markdown"]
+
+    @model_validator(mode="after")
+    def _one_source(self) -> "ReportCreateRequest":
+        if (self.scan_id is None) == (self.external_scan_id is None):
+            raise ValueError("Give exactly one of scan_id or external_scan_id.")
+        return self

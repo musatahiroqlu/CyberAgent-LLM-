@@ -2,12 +2,10 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from app.security.policy import SecurityPolicyManager
 from app.tools.manager import ToolManager
-
 
 _EXT_LANG_MAP = {
     ".py": "Python",

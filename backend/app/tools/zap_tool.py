@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import time
 from pathlib import Path
-from typing import Callable, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 import requests
 
+from app.core.cancellation import OperationCancelled, cancellable_sleep
+from app.core.config import settings
 from app.security.policy import SecurityPolicyError
 from app.security.redactor import redact_text
 from app.tools.base import (
@@ -29,9 +31,26 @@ class ZapTool(BaseSecurityTool):
     install_method = "Official Windows installer (requires Java JRE): winget install --id ZAP.ZAP (https://www.zaproxy.org/download/)."
     notes = "Supports passive scanning via ZAP local daemon API (http://127.0.0.1:8080) and approval-gated active scanning."
 
-    def __init__(self, policy=None, api_url: str = "http://127.0.0.1:8080") -> None:
+    def __init__(self, policy=None, api_url: Optional[str] = None, api_key: Optional[str] = None) -> None:
         super().__init__(policy)
-        self.api_url = api_url.rstrip("/")
+        self.api_url = (api_url or settings.zap_api_url).rstrip("/")
+        self.api_key = settings.zap_api_key if api_key is None else api_key
+
+    def _get(self, path: str, params: Optional[Dict[str, str]] = None, timeout: float = 10) -> Dict[str, Any]:
+        """Call the ZAP JSON API, adding the API key when one is configured."""
+        query = dict(params or {})
+        headers = {}
+        if self.api_key:
+            query["apikey"] = self.api_key
+            headers["X-ZAP-API-Key"] = self.api_key
+        resp = requests.get(f"{self.api_url}{path}", params=query, headers=headers, timeout=timeout)
+        resp.raise_for_status()
+        data = resp.json()
+        return data if isinstance(data, dict) else {}
+
+    def daemon_available(self) -> bool:
+        """True when the ZAP daemon API answers. An installed-but-stopped ZAP cannot scan."""
+        return self._check_daemon() is not None
 
     def _exe(self) -> Optional[Path]:
         return find_executable(
@@ -44,9 +63,7 @@ class ZapTool(BaseSecurityTool):
 
     def _check_daemon(self) -> Optional[str]:
         try:
-            resp = requests.get(f"{self.api_url}/JSON/core/view/version/", timeout=3)
-            if resp.status_code == 200:
-                return str(resp.json().get("version", "running"))
+            return str(self._get("/JSON/core/view/version/", timeout=3).get("version", "running"))
         except Exception:
             return None
         return None
@@ -135,55 +152,41 @@ class ZapTool(BaseSecurityTool):
         log(f"Connected to OWASP ZAP daemon v{daemon_ver}. Starting spider on {url}")
         try:
             # 1. Spider target
-            sp = requests.get(f"{self.api_url}/JSON/spider/action/scan/", params={"url": url}, timeout=15)
-            sp.raise_for_status()
-            scan_id = sp.json().get("scan")
+            # subtreeOnly keeps the spider inside the authorized URL instead of following
+            # links to other hosts or sibling paths.
+            scan_id = self._get("/JSON/spider/action/scan/", {"url": url, "subtreeOnly": "true"}, timeout=15).get("scan")
             deadline = time.monotonic() + min(timeout_seconds, 120)
             while time.monotonic() < deadline:
-                st = requests.get(
-                    f"{self.api_url}/JSON/spider/view/status/", params={"scanId": scan_id}, timeout=10
-                ).json()
+                st = self._get("/JSON/spider/view/status/", {"scanId": str(scan_id)})
                 pct = int(st.get("status", 0))
                 log(f"ZAP spider status: {pct}%")
                 if pct >= 100:
                     break
-                time.sleep(2)
+                cancellable_sleep(2)
 
             # 2. Wait briefly for passive scan queue to drain
             while time.monotonic() < deadline:
-                ps = requests.get(f"{self.api_url}/JSON/pscan/view/recordsToScan/", timeout=10).json()
+                ps = self._get("/JSON/pscan/view/recordsToScan/")
                 remaining = int(ps.get("recordsToScan", 0))
                 if remaining <= 0:
                     break
                 log(f"ZAP passive scan records remaining: {remaining}")
-                time.sleep(2)
+                cancellable_sleep(2)
 
             # 3. Optional active scan (explicit approval already enforced above)
             if intensity != "passive" and active_approved:
                 log(f"Starting approved ZAP active scan on {url}")
-                as_resp = requests.get(
-                    f"{self.api_url}/JSON/ascan/action/scan/",
-                    params={"url": url, "recurse": "true"},
-                    timeout=15,
-                )
-                as_resp.raise_for_status()
-                as_id = as_resp.json().get("scan")
+                as_id = self._get("/JSON/ascan/action/scan/", {"url": url, "recurse": "true"}, timeout=15).get("scan")
                 while time.monotonic() < start + timeout_seconds:
-                    ast = requests.get(
-                        f"{self.api_url}/JSON/ascan/view/status/", params={"scanId": as_id}, timeout=10
-                    ).json()
+                    ast = self._get("/JSON/ascan/view/status/", {"scanId": str(as_id)})
                     pct = int(ast.get("status", 0))
                     log(f"ZAP active scan status: {pct}%")
                     if pct >= 100:
                         break
-                    time.sleep(3)
+                    cancellable_sleep(3)
 
             # 4. Collect alerts
-            alerts_resp = requests.get(
-                f"{self.api_url}/JSON/core/view/alerts/", params={"baseurl": url}, timeout=20
-            )
-            alerts_resp.raise_for_status()
-            for alert in alerts_resp.json().get("alerts", []):
+            for alert in self._get("/JSON/core/view/alerts/", {"baseurl": url}, timeout=20).get("alerts", []):
                 cwe_raw = str(alert.get("cweid", "")).strip()
                 cwe_val = f"CWE-{cwe_raw}" if cwe_raw and cwe_raw != "-1" and cwe_raw != "0" else None
                 findings.append(
@@ -209,6 +212,15 @@ class ZapTool(BaseSecurityTool):
                 command_summary=f"owasp_zap {intensity} scan {url}",
                 findings=findings,
                 log_output="\n".join(logs),
+                duration_seconds=time.monotonic() - start,
+            )
+        except OperationCancelled as exc:
+            return ToolExecutionResult(
+                tool_name=self.name,
+                success=False,
+                command_summary=f"owasp_zap {url}",
+                log_output="\n".join(logs),
+                error_message=str(exc),
                 duration_seconds=time.monotonic() - start,
             )
         except Exception as exc:

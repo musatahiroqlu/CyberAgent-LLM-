@@ -48,6 +48,7 @@ class SecurityPolicyManager:
         self,
         workspace_root: Optional[Path] = None,
         allow_external_targets: Optional[bool] = None,
+        allowed_hosts: Optional[Iterable[str]] = None,
     ) -> None:
         self.workspace_root = (workspace_root or settings.workspace_dir).resolve()
         self.projects_root = (self.workspace_root / "projects").resolve()
@@ -56,6 +57,9 @@ class SecurityPolicyManager:
             if allow_external_targets is None
             else allow_external_targets
         )
+        # Hosts permitted in addition to loopback, e.g. the single authorized external
+        # target of an external scan. Narrower than allow_external_targets=True.
+        self.allowed_hosts = {h.strip().lower().strip("[]") for h in (allowed_hosts or []) if h and h.strip()}
 
     def _check_forbidden_tokens(self, path_str: str) -> None:
         normalized = path_str.replace("\\", "/").lower()
@@ -158,7 +162,7 @@ class SecurityPolicyManager:
 
         host = parsed.hostname.lower().strip("[]")
         allow_ext = self.allow_external_targets if allow_external is None else allow_external
-        allowed_extra = {h.strip().lower().strip("[]") for h in (registered_hosts or [])}
+        allowed_extra = {h.strip().lower().strip("[]") for h in (registered_hosts or [])} | self.allowed_hosts
 
         if not self.is_local_host(host) and host not in allowed_extra and not allow_ext:
             raise SecurityPolicyError(
@@ -195,7 +199,7 @@ class SecurityPolicyManager:
             raise SecurityPolicyError(f"Host contains disallowed characters: '{host}'")
 
         allow_ext = self.allow_external_targets if allow_external is None else allow_external
-        allowed_extra = {h.strip().lower().strip("[]") for h in (registered_hosts or [])}
+        allowed_extra = {h.strip().lower().strip("[]") for h in (registered_hosts or [])} | self.allowed_hosts
 
         if not self.is_local_host(cleaned) and cleaned not in allowed_extra and not allow_ext:
             raise SecurityPolicyError(

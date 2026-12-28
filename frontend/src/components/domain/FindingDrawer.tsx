@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowUpRight, Bot, ShieldCheck, Wrench } from 'lucide-react';
+import { ArrowUpRight, Bot, Radar, ShieldCheck, Wrench } from 'lucide-react';
 import { api } from '../../services/api';
 import type { Finding, FindingAIAnalysisItem, VerificationResult } from '../../types';
 import { readAiTriage } from '../../lib/aiAnalysis';
-import { absoluteTime, errorMessage, findingCode, formatLocation, relativeTime, scanCode } from '../../lib/format';
+import { absoluteTime, errorMessage, externalRunCode, formatLocation, relativeTime, scanCode } from '../../lib/format';
+import { codeOf, fromExternal, isExternal } from '../../lib/findingSource';
 import {
   Badge,
   Button,
@@ -60,10 +61,17 @@ export function FindingDrawer({ finding, onClose, onChanged }: FindingDrawerProp
   const [busy, setBusy] = useState<'analyze' | 'verify' | 'status' | null>(null);
 
   const id = finding?.id;
+  const external = finding ? isExternal(finding) : false;
   useEffect(() => {
     if (id === undefined) return;
     setTab('overview');
     setVerifications(null);
+    // External findings have no verification runs or AI history rows.
+    if (external) {
+      setVerifications([]);
+      setAiHistory([]);
+      return;
+    }
     let alive = true;
     Promise.all([api.getVerifications(id), api.getFindingAIHistory(id)])
       .then(([v, h]) => {
@@ -79,13 +87,15 @@ export function FindingDrawer({ finding, onClose, onChanged }: FindingDrawerProp
     return () => {
       alive = false;
     };
-  }, [id]);
+  }, [id, external]);
 
   if (!finding) return null;
   const ai = readAiTriage(finding.ai_analysis);
 
+  const code = codeOf(finding);
+
   const refresh = async () => {
-    const f = await api.getFinding(finding.id);
+    const f = external ? fromExternal(await api.getExternalFinding(finding.id)) : await api.getFinding(finding.id);
     onChanged(f);
     return f;
   };
@@ -93,11 +103,20 @@ export function FindingDrawer({ finding, onClose, onChanged }: FindingDrawerProp
   const analyze = async () => {
     setBusy('analyze');
     try {
+      if (external) {
+        const f = fromExternal(await api.analyzeExternalFinding(finding.id));
+        onChanged(f);
+        setTab('ai');
+        const t = readAiTriage(f.ai_analysis);
+        if (t.analyzed) toast({ tone: 'success', title: 'AI triage complete', message: `${code} analysed${t.model ? ` with ${t.model}` : ''}.` });
+        else toast({ tone: 'error', title: 'AI triage unavailable', message: t.error ?? 'The local model did not answer.' });
+        return;
+      }
       const res = await api.analyzeFindingAI(finding.id);
       await refresh();
       setAiHistory(await api.getFindingAIHistory(finding.id));
       setTab('ai');
-      toast({ tone: 'success', title: 'AI triage complete', message: `${findingCode(finding.id)} analysed with ${res.model_used}.` });
+      toast({ tone: 'success', title: 'AI triage complete', message: `${code} analysed with ${res.model_used}.` });
     } catch (e) {
       toast({ tone: 'error', title: 'AI triage failed', message: errorMessage(e) });
     } finally {
@@ -124,9 +143,9 @@ export function FindingDrawer({ finding, onClose, onChanged }: FindingDrawerProp
   const setStatus = async (status: string) => {
     setBusy('status');
     try {
-      const f = await api.updateFinding(finding.id, { status });
+      const f = external ? fromExternal(await api.updateExternalFinding(finding.id, { status })) : await api.updateFinding(finding.id, { status });
       onChanged(f);
-      toast({ message: `${findingCode(f.id)} → ${status.replace(/_/g, ' ')}` });
+      toast({ message: `${code} → ${status.replace(/_/g, ' ')}` });
     } catch (e) {
       toast({ tone: 'error', title: 'Status not changed', message: errorMessage(e) });
     } finally {
@@ -142,11 +161,17 @@ export function FindingDrawer({ finding, onClose, onChanged }: FindingDrawerProp
       width="xl"
       eyebrow={
         <span className="flex flex-wrap items-center gap-2">
-          {findingCode(finding.id)}
+          {code}
           <span aria-hidden>·</span>
-          <Link to={`/scans/${finding.scan_id}`} className="inline-flex items-center gap-0.5 hover:text-fg">
-            {scanCode(finding.scan_id)} <ArrowUpRight aria-hidden className="h-3 w-3" />
-          </Link>
+          {external ? (
+            <Link to={`/external-targets/${finding.target_id ?? ''}`} className="inline-flex items-center gap-0.5 hover:text-fg">
+              {externalRunCode(finding.scan_id)} <ArrowUpRight aria-hidden className="h-3 w-3" />
+            </Link>
+          ) : (
+            <Link to={`/scans/${finding.scan_id}`} className="inline-flex items-center gap-0.5 hover:text-fg">
+              {scanCode(finding.scan_id)} <ArrowUpRight aria-hidden className="h-3 w-3" />
+            </Link>
+          )}
           {finding.project_name && (
             <>
               <span aria-hidden>·</span>
@@ -158,12 +183,20 @@ export function FindingDrawer({ finding, onClose, onChanged }: FindingDrawerProp
       title={finding.title}
       footer={
         <>
-          <ButtonLink to={`/remediation?finding_id=${finding.id}`} variant="primary" size="sm" leadingIcon={<Wrench />}>
-            Remediate
-          </ButtonLink>
-          <Button variant="secondary" size="sm" leadingIcon={<ShieldCheck />} loading={busy === 'verify'} disabled={busy !== null} onClick={verify}>
-            Verify
-          </Button>
+          {external ? (
+            <ButtonLink to="/external-scans" variant="secondary" size="sm" leadingIcon={<Radar />}>
+              Re-scan target
+            </ButtonLink>
+          ) : (
+            <>
+              <ButtonLink to={`/remediation?finding_id=${finding.id}`} variant="primary" size="sm" leadingIcon={<Wrench />}>
+                Remediate
+              </ButtonLink>
+              <Button variant="secondary" size="sm" leadingIcon={<ShieldCheck />} loading={busy === 'verify'} disabled={busy !== null} onClick={verify}>
+                Verify
+              </Button>
+            </>
+          )}
           <Button variant="ghost" size="sm" leadingIcon={<Bot />} loading={busy === 'analyze'} disabled={busy !== null} onClick={analyze}>
             {ai.analyzed ? 'Re-run AI triage' : 'AI triage'}
           </Button>
@@ -186,7 +219,8 @@ export function FindingDrawer({ finding, onClose, onChanged }: FindingDrawerProp
         <div className="flex flex-wrap items-center gap-2">
           <SeverityBadge severity={finding.severity} />
           <StatusBadge status={finding.status} />
-          {finding.verification_status && finding.verification_status !== 'pending' && <StatusBadge status={finding.verification_status} />}
+          {external && <Badge tone="outline">external</Badge>}
+          {!external && finding.verification_status && finding.verification_status !== 'pending' && <StatusBadge status={finding.verification_status} />}
           <ToolBadge tool={finding.detection_tool} />
           {finding.occurrence_count > 1 && <Badge tone="outline">×{finding.occurrence_count} occurrences</Badge>}
           {finding.is_ai_hypothesis && <Badge tone="outline" className="border-dashed">hypothesis</Badge>}
@@ -212,13 +246,18 @@ export function FindingDrawer({ finding, onClose, onChanged }: FindingDrawerProp
               { id: 'overview', label: 'Overview' },
               { id: 'evidence', label: 'Evidence' },
               { id: 'ai', label: 'AI triage' },
-              { id: 'verify', label: 'Verification', count: verifications?.length },
+              ...(external ? [] : [{ id: 'verify' as const, label: 'Verification', count: verifications?.length }]),
             ]}
           />
           <TabPanel id="overview" active={tab === 'overview'} className="flex flex-col gap-4 pt-4">
             <Prose title="Explanation">{finding.technical_explanation}</Prose>
             <Prose title="Potential impact">{finding.potential_impact}</Prose>
             <Prose title="Recommended remediation">{finding.recommended_remediation}</Prose>
+            {external && (
+              <Callout title="External finding">
+                Reported by {finding.detection_tool} against {finding.target_value ?? finding.target_name ?? 'an authorized target'}. A fix is applied on the target itself; run a new external scan to confirm it is gone.
+              </Callout>
+            )}
             {finding.owasp_category && <Prose title="OWASP">{finding.owasp_category}</Prose>}
             <p className="font-mono text-2xs text-fg-subtle">
               first seen {absoluteTime(finding.created_at)} · updated {relativeTime(finding.updated_at)}

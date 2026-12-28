@@ -4,25 +4,19 @@ import { MessageSquarePlus, Send, Trash2 } from 'lucide-react';
 import { api } from '../../services/api';
 import { useAsync } from '../../lib/hooks/useAsync';
 import { useLocalStorage } from '../../lib/hooks/useLocalStorage';
-import { errorMessage, findingCode, formatLocation, relativeTime, scanCode } from '../../lib/format';
+import { errorMessage, externalRunCode, formatLocation, relativeTime, scanCode } from '../../lib/format';
+import { codeOf, findingHref } from '../../lib/findingSource';
+import type { AnalystReference } from '../../types';
 import { cn } from '../../lib/cn';
 import { useConnection } from '../../app/providers/ConnectionProvider';
 import { Button, ChatBubble, EmptyState, IconButton, PageHeader, Select, StatusPill, Textarea, type SourceChip } from '../../components/ui';
-
-interface RefFinding {
-  id: number;
-  title: string;
-  severity: string;
-  detection_tool: string;
-  affected_location: string;
-}
 
 interface Message {
   id: string;
   role: 'user' | 'assistant';
   content: string;
   at: string;
-  refs?: RefFinding[];
+  refs?: AnalystReference[];
   evidence?: string[];
   warnings?: string[];
   model?: string;
@@ -35,6 +29,9 @@ interface Conversation {
   title: string;
   projectId: number | null;
   scanId: number | null;
+  /** External scope; set instead of projectId/scanId. Optional so older saved chats still load. */
+  targetId?: number | null;
+  extRunId?: number | null;
   createdAt: string;
   messages: Message[];
 }
@@ -48,23 +45,38 @@ const SUGGESTIONS = [
   'Summarise the latest scan for a non-technical manager.',
   'Explain the secret-detection findings and how to rotate them.',
   'What is the attack surface of this project?',
+  'What does the latest external scan expose, and what should I close first?',
 ];
+
+type Scope = Pick<Conversation, 'projectId' | 'scanId' | 'targetId' | 'extRunId'>;
+const NO_SCOPE: Scope = { projectId: null, scanId: null, targetId: null, extRunId: null };
+
+/** Scope select value: '' (everything), 'p:<project id>' or 't:<external target id>'. */
+function scopeValue(c: Scope | null): string {
+  if (c?.targetId) return `t:${c.targetId}`;
+  if (c?.projectId) return `p:${c.projectId}`;
+  return '';
+}
 
 const isConversations = (v: unknown): v is Conversation[] =>
   Array.isArray(v) && v.every((c) => typeof c === 'object' && c !== null && 'id' in c && Array.isArray((c as { messages?: unknown }).messages));
 
 const uid = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 
-function newConversation(projectId: number | null, scanId: number | null): Conversation {
-  return { id: uid(), title: 'New conversation', projectId, scanId, createdAt: new Date().toISOString(), messages: [] };
+function newConversation(scope: Scope): Conversation {
+  return { id: uid(), title: 'New conversation', ...scope, createdAt: new Date().toISOString(), messages: [] };
 }
 
 export function AnalystPage() {
   const navigate = useNavigate();
   const { ollama, ollamaStatus } = useConnection();
-  const ctx = useAsync(() => Promise.all([api.getProjects(), api.getScans()]), []);
+  const ctx = useAsync(
+    () => Promise.all([api.getProjects(), api.getScans(), api.getExternalTargets().catch(() => [])]),
+    []
+  );
   const projects = ctx.data?.[0] ?? [];
   const scans = ctx.data?.[1] ?? [];
+  const targets = ctx.data?.[2] ?? [];
 
   const [conversations, setConversations] = useLocalStorage<Conversation[]>(STORAGE_KEY, [], isConversations);
   const [activeId, setActiveId] = useState<string | null>(() => conversations[0]?.id ?? null);
@@ -76,7 +88,10 @@ export function AnalystPage() {
   const active = conversations.find((c) => c.id === activeId) ?? null;
   const projectId = active?.projectId ?? null;
   const scanId = active?.scanId ?? null;
+  const targetId = active?.targetId ?? null;
+  const extRunId = active?.extRunId ?? null;
   const scopedScans = useMemo(() => (projectId ? scans.filter((s) => s.project_id === projectId) : scans), [scans, projectId]);
+  const runs = useAsync(() => (targetId ? api.getExternalScanHistory(targetId) : Promise.resolve([])), [targetId]);
 
   useEffect(() => {
     scroller.current?.scrollTo({ top: scroller.current.scrollHeight });
@@ -86,13 +101,13 @@ export function AnalystPage() {
 
   const ensureActive = (): Conversation => {
     if (active) return active;
-    const c = newConversation(null, null);
+    const c = newConversation(NO_SCOPE);
     setConversations((list) => [c, ...list].slice(0, MAX_CONVERSATIONS));
     setActiveId(c.id);
     return c;
   };
 
-  const setContext = (patch: Partial<Pick<Conversation, 'projectId' | 'scanId'>>) => {
+  const setContext = (patch: Partial<Scope>) => {
     const c = ensureActive();
     update(c.id, (x) => ({ ...x, ...patch }));
   };
@@ -106,7 +121,11 @@ export function AnalystPage() {
     setDraft('');
     setPending(true);
     try {
-      const res = await api.analystChat({ question: q, project_id: c.projectId ?? undefined, scan_id: c.scanId ?? undefined });
+      const res = await api.analystChat(
+        c.targetId
+          ? { question: q, external_target_id: c.targetId, external_scan_id: c.extRunId ?? undefined }
+          : { question: q, project_id: c.projectId ?? undefined, scan_id: c.scanId ?? undefined }
+      );
       const msg: Message = {
         id: uid(),
         role: 'assistant',
@@ -140,7 +159,7 @@ export function AnalystPage() {
   };
 
   const startNew = () => {
-    const c = newConversation(projectId, scanId);
+    const c = newConversation({ projectId, scanId, targetId, extRunId });
     setConversations((list) => [c, ...list].slice(0, MAX_CONVERSATIONS));
     setActiveId(c.id);
     input.current?.focus();
@@ -152,10 +171,22 @@ export function AnalystPage() {
   };
 
   const sources = (m: Message): SourceChip[] =>
-    (m.refs ?? []).slice(0, 8).flatMap((r) => [
-      { id: `f-${r.id}`, label: findingCode(r.id), onClick: () => navigate(`/findings?id=${r.id}`) },
-      ...(r.affected_location ? [{ id: `l-${r.id}`, label: formatLocation(r.affected_location, null), onClick: () => navigate(`/findings?id=${r.id}`) }] : []),
-    ]);
+    (m.refs ?? []).slice(0, 8).flatMap((r) => {
+      const key = `${r.source === 'external' ? 'x' : ''}${r.id}`;
+      const open = () => navigate(findingHref(r));
+      return [
+        { id: `f-${key}`, label: codeOf(r), onClick: open },
+        ...(r.affected_location ? [{ id: `l-${key}`, label: formatLocation(r.affected_location, null), onClick: open }] : []),
+      ];
+    });
+
+  const onScopeChange = (value: string) => {
+    const [kind, raw] = value.split(':');
+    const id = Number(raw);
+    if (kind === 't' && id) setContext({ ...NO_SCOPE, targetId: id });
+    else if (kind === 'p' && id) setContext({ ...NO_SCOPE, projectId: id });
+    else setContext(NO_SCOPE);
+  };
 
   const modelLabel = ollamaStatus?.configured_model ?? 'local model';
 
@@ -195,6 +226,7 @@ export function AnalystPage() {
                     <span className="block truncate font-mono text-2xs text-fg-subtle">
                       {c.messages.length} msg · {relativeTime(c.createdAt)}
                       {c.scanId ? ` · ${scanCode(c.scanId)}` : ''}
+                      {c.extRunId ? ` · ${externalRunCode(c.extRunId)}` : c.targetId ? ' · external' : ''}
                     </span>
                   </button>
                   <IconButton
@@ -213,25 +245,49 @@ export function AnalystPage() {
         <section aria-label="Chat" className="flex min-h-0 flex-col rounded-md border border-line bg-surface-2 lg:col-span-9">
           <div className="flex flex-wrap items-center gap-2 border-b border-dashed border-line-strong px-3 py-2">
             <span className="label-mono">context&gt;</span>
-            <div className="w-48">
-              <Select aria-label="Project context" value={projectId ?? ''} onChange={(e) => setContext({ projectId: e.target.value ? Number(e.target.value) : null, scanId: null })}>
-                <option value="">all projects</option>
-                {projects.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
+            <div className="w-56">
+              <Select aria-label="Project or external target context" value={scopeValue(active)} onChange={(e) => onScopeChange(e.target.value)}>
+                <option value="">all projects &amp; targets</option>
+                {projects.length > 0 && (
+                  <optgroup label="Local projects">
+                    {projects.map((p) => (
+                      <option key={p.id} value={`p:${p.id}`}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                {targets.length > 0 && (
+                  <optgroup label="External targets">
+                    {targets.map((t) => (
+                      <option key={t.id} value={`t:${t.id}`}>
+                        {t.name} · {t.normalized_target}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
               </Select>
             </div>
             <div className="w-56">
-              <Select aria-label="Scan context" value={scanId ?? ''} onChange={(e) => setContext({ scanId: e.target.value ? Number(e.target.value) : null })}>
-                <option value="">latest / all scans</option>
-                {scopedScans.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {scanCode(s.id)} · {s.project_name ?? ''} · {s.findings_count} findings
-                  </option>
-                ))}
-              </Select>
+              {targetId ? (
+                <Select aria-label="External scan run context" value={extRunId ?? ''} onChange={(e) => setContext({ extRunId: e.target.value ? Number(e.target.value) : null })}>
+                  <option value="">latest run</option>
+                  {(runs.data ?? []).map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {externalRunCode(r.id)} · {r.profile} · {r.findings_count} findings
+                    </option>
+                  ))}
+                </Select>
+              ) : (
+                <Select aria-label="Scan context" value={scanId ?? ''} onChange={(e) => setContext({ scanId: e.target.value ? Number(e.target.value) : null })}>
+                  <option value="">latest / all scans</option>
+                  {scopedScans.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {scanCode(s.id)} · {s.project_name ?? ''} · {s.findings_count} findings
+                    </option>
+                  ))}
+                </Select>
+              )}
             </div>
             {ctx.error && <span className="font-mono text-2xs text-crimson-fg">! context unavailable: {ctx.error}</span>}
           </div>
@@ -241,7 +297,7 @@ export function AnalystPage() {
               <EmptyState
                 code="ANALYST // READY"
                 title="Ask about your scan results"
-                description="The analyst only sees findings and evidence stored by your scans. Pick a context above to narrow it."
+                description="The analyst only sees findings and evidence stored by your local and external scans. Pick a project or external target above to narrow it."
                 className="h-full border-0 bg-none"
                 action={
                   <div className="flex max-w-2xl flex-wrap justify-center gap-2">

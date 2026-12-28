@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
+from app.core.cancellation import OperationCancelled, is_cancelled
 from app.core.config import settings
 from app.security.policy import SecurityPolicyError, SecurityPolicyManager
 from app.security.redactor import redact_text
@@ -124,20 +125,48 @@ def run_safe_subprocess(
     timeout_seconds: int = 180,
     cwd: Optional[Path] = None,
 ) -> subprocess.CompletedProcess[str]:
-    """Run a predefined tool command safely without shell=True and with timeout."""
+    """Run a predefined tool command safely without shell=True and with timeout.
+
+    The process is polled so a user stop request (see app.core.cancellation) kills it
+    within ~0.5s instead of waiting for the tool to finish. Raises
+    subprocess.TimeoutExpired on timeout and OperationCancelled on stop, as before.
+    """
     if not args:
         raise SecurityPolicyError("Subprocess command cannot be empty.")
-    return subprocess.run(
+    proc = subprocess.Popen(
         args,
         cwd=str(cwd) if cwd else None,
         shell=False,
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        stdin=subprocess.DEVNULL,
         text=True,
         encoding="utf-8",
         errors="replace",
-        timeout=timeout_seconds,
-        check=False,
     )
+    deadline = time.monotonic() + timeout_seconds
+    while True:
+        try:
+            stdout, stderr = proc.communicate(timeout=_POLL_SECONDS)
+            return subprocess.CompletedProcess(args, proc.returncode, stdout, stderr)
+        except subprocess.TimeoutExpired:
+            if is_cancelled():
+                _kill(proc)
+                raise OperationCancelled(f"{Path(args[0]).name} stopped by user request.")
+            if time.monotonic() >= deadline:
+                _kill(proc)
+                raise subprocess.TimeoutExpired(args, timeout_seconds)
+
+
+_POLL_SECONDS = 0.5
+
+
+def _kill(proc: subprocess.Popen[str]) -> None:
+    try:
+        proc.kill()
+        proc.communicate(timeout=5)
+    except Exception:
+        pass
 
 
 class BaseSecurityTool(ABC):

@@ -10,7 +10,7 @@ from typing import Optional
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from app.agent.ollama_client import OllamaClient, OllamaError
+from app.agent.ollama_client import OllamaClient
 from app.core.config import settings
 from app.models.entities import Finding, Project, RemediationProposal
 from app.security.policy import SecurityPolicyError, SecurityPolicyManager

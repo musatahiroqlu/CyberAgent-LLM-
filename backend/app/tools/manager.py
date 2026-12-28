@@ -1,11 +1,14 @@
 """Tool Manager responsible for detecting, registering, and resolving security tools."""
 from __future__ import annotations
 
+import threading
+import time
 from datetime import datetime, timezone
 from typing import Dict, List, Optional
 
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.models.entities import ToolInventory
 from app.security.policy import SecurityPolicyManager
 from app.tools.base import BaseSecurityTool, ToolInfo
@@ -16,6 +19,35 @@ from app.tools.nmap_tool import NmapTool
 from app.tools.semgrep_tool import SemgrepTool
 from app.tools.trivy_tool import TrivyTool
 from app.tools.zap_tool import ZapTool
+
+
+class _DetectionCache:
+    """Thread-safe TTL cache of ToolInfo results, shared by every ToolManager instance."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._infos: List[ToolInfo] = []
+        self._at: float = 0.0
+
+    def get(self, tools: Dict[str, BaseSecurityTool], *, refresh: bool) -> List[ToolInfo]:
+        with self._lock:
+            fresh = self._infos and (time.monotonic() - self._at) < settings.tool_detection_ttl_seconds
+            if refresh or not fresh:
+                self._infos = [tool.detect() for tool in tools.values()]
+                self._at = time.monotonic()
+            return list(self._infos)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._infos = []
+            self._at = 0.0
+
+
+_detection_cache = _DetectionCache()
+
+
+def clear_detection_cache() -> None:
+    _detection_cache.clear()
 
 
 class ToolManager:
@@ -39,14 +71,19 @@ class ToolManager:
     def get_tool(self, name: str) -> Optional[BaseSecurityTool]:
         return self._tools.get(name)
 
-    def detect_all(self) -> List[ToolInfo]:
-        return [tool.detect() for tool in self._tools.values()]
+    def detect_all(self, *, refresh: bool = False) -> List[ToolInfo]:
+        """Detect every tool. Results are cached process-wide for tool_detection_ttl_seconds,
+        because detection spawns version subprocesses and probes the ZAP daemon (slow)."""
+        return _detection_cache.get(self._tools, refresh=refresh)
 
-    def sync_inventory(self, db: Session) -> List[ToolInventory]:
+    def detect(self, name: str, *, refresh: bool = False) -> Optional[ToolInfo]:
+        return next((i for i in self.detect_all(refresh=refresh) if i.name == name), None)
+
+    def sync_inventory(self, db: Session, *, refresh: bool = False) -> List[ToolInventory]:
         """Run availability checks and persist current status into SQLite ToolInventory."""
         now = datetime.now(timezone.utc)
         rows: List[ToolInventory] = []
-        for info in self.detect_all():
+        for info in self.detect_all(refresh=refresh):
             row = db.query(ToolInventory).filter(ToolInventory.name == info.name).first()
             if row is None:
                 row = ToolInventory(name=info.name, display_name=info.display_name, category=info.category)
