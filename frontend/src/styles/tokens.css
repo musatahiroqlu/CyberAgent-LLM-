@@ -1,0 +1,46 @@
+/*
+ * CyberAgent design tokens: values that stay the same in every theme.
+ * Colours are stored as "R G B" channel triplets so Tailwind can apply
+ * opacity modifiers: rgb(var(--x) / 0.5).
+ * Theme-dependent semantic tokens live in themes.css.
+ */
+:root {
+  /* Accent constants (spec values) */
+  --accent-crimson: 103 0 24;          /* #670018 */
+  --accent-crimson-bright: 179 36 63;  /* #B3243F */
+  --accent-crimson-dim: 61 0 16;       /* #3D0010 */
+  --accent-emerald: 0 103 79;          /* #00674F */
+  --accent-emerald-bright: 0 166 126;  /* #00A67E */
+  --accent-emerald-dim: 0 61 47;       /* #003D2F */
+
+  /* Cold neutral scale, 11 steps */
+  --neutral-50: 230 232 235;   /* #E6E8EB */
+  --neutral-100: 201 205 210;  /* #C9CDD2 */
+  --neutral-200: 160 166 173;  /* #A0A6AD */
+  --neutral-300: 125 132 142;  /* #7D848E */
+  --neutral-400: 107 114 128;  /* #6B7280 */
+  --neutral-500: 74 80 90;     /* #4A505A */
+  --neutral-600: 50 56 66;     /* #323842 */
+  --neutral-700: 35 39 46;     /* #23272E */
+  --neutral-800: 23 26 31;     /* #171A1F */
+  --neutral-900: 17 19 23;     /* #111317 */
+  --neutral-950: 10 11 13;     /* #0A0B0D */
+
+  /* Type */
+  --font-sans: 'IBM Plex Sans', 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --font-mono: 'IBM Plex Mono', 'JetBrains Mono', 'Cascadia Code', Consolas, ui-monospace, monospace;
+
+  /* Shape */
+  --radius-control: 2px;
+  --radius-card: 4px;
+
+  /* Layout */
+  --sidebar-w: 240px;
+  --sidebar-w-collapsed: 56px;
+  --topbar-h: 56px;
+  --content-max: 1440px;
+
+  /* Motion */
+  --dur-fast: 150ms;
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+}

@@ -353,6 +353,7 @@ class ExternalScanRun(Base):
     selected_tools_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
     findings_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     log_output: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    summary_text: Mapped[str] = mapped_column(Text, default="", server_default="", nullable=False)
     error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     started_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -386,5 +387,10 @@ class ExternalFinding(Base):
     owasp_category: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
     recommendation: Mapped[str] = mapped_column(Text, default="", nullable=False)
     detected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    # Triage state, mirroring Finding. server_default lets init_db add these to older databases.
+    status: Mapped[str] = mapped_column(String(32), default="open", server_default="open", nullable=False, index=True)
+    priority_score: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    ai_analysis_json: Mapped[str] = mapped_column(Text, default="{}", server_default="{}", nullable=False)
+    updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True, onupdate=utcnow)
 
     scan: Mapped["ExternalScanRun"] = relationship(back_populates="findings")

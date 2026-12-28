@@ -5,6 +5,7 @@ import json
 import re
 import time
 from typing import Any, Dict, List, Optional, Type, TypeVar
+from urllib.parse import urlparse, urlunparse
 
 import httpx
 from pydantic import BaseModel, ValidationError
@@ -20,6 +21,20 @@ class OllamaError(RuntimeError):
     """Raised when Ollama is unreachable, missing the model, or returns invalid output."""
 
 
+def _prefer_ipv4_loopback(url: str) -> str:
+    """Use 127.0.0.1 instead of "localhost".
+
+    On Windows "localhost" resolves to ::1 first; Ollama listens on 127.0.0.1 only by
+    default, so every request waited ~2s for the IPv6 attempt to fail before falling
+    back. The dashboard polls Ollama status every 10s, so this cost was paid constantly.
+    """
+    parsed = urlparse(url)
+    if (parsed.hostname or "").lower() != "localhost":
+        return url
+    netloc = "127.0.0.1" + (f":{parsed.port}" if parsed.port else "")
+    return urlunparse(parsed._replace(netloc=netloc))
+
+
 class OllamaClient:
     """Communicates exclusively with the configured local Ollama instance."""
 
@@ -31,7 +46,7 @@ class OllamaClient:
         max_retries: Optional[int] = None,
         max_context_chars: Optional[int] = None,
     ) -> None:
-        self.base_url = (base_url or settings.ollama_base_url).rstrip("/")
+        self.base_url = _prefer_ipv4_loopback((base_url or settings.ollama_base_url).rstrip("/"))
         self.model = (model if model is not None else settings.ollama_default_model).strip()
         self.timeout_seconds = timeout_seconds or settings.ollama_timeout_seconds
         self.max_retries = max_retries if max_retries is not None else settings.ollama_max_retries

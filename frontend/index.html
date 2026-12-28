@@ -3,9 +3,21 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark light" />
     <title>CyberAgent — Local AI Security Assessment Platform</title>
+    <script>
+      /* Apply the stored theme before first paint to avoid a flash. */
+      (function () {
+        try {
+          var t = localStorage.getItem('cyberagent-theme') === 'light' ? 'light' : 'dark';
+          var c = document.documentElement.classList;
+          c.remove('dark', 'light');
+          c.add(t);
+        } catch (e) {}
+      })();
+    </script>
   </head>
-  <body class="bg-canvas text-foreground antialiased">
+  <body>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

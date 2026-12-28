@@ -10,8 +10,17 @@ from typing import Any, Dict, List
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.models.entities import Finding, Project, Scan, VerificationResult
+from app.models.entities import (
+    ExternalFinding,
+    ExternalScanRun,
+    ExternalTarget,
+    Finding,
+    Project,
+    Scan,
+    VerificationResult,
+)
 from app.security.redactor import redact_text
+from app.services import external_findings as ext
 
 
 def build_report_payload(db: Session, scan_id: int) -> Dict[str, Any]:
@@ -82,6 +91,7 @@ def build_report_payload(db: Session, scan_id: int) -> Dict[str, Any]:
         )
 
     return {
+        "kind": "local",
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "project": {
             "id": project.id if project else scan.project_id,
@@ -110,6 +120,94 @@ def build_report_payload(db: Session, scan_id: int) -> Dict[str, Any]:
     }
 
 
+def _posture(severity_counts: Dict[str, int]) -> int:
+    penalty = (
+        severity_counts["Critical"] * 25
+        + severity_counts["High"] * 15
+        + severity_counts["Medium"] * 7
+        + severity_counts["Low"] * 2
+    )
+    return max(0, 100 - min(100, penalty))
+
+
+def build_external_report_payload(db: Session, run_id: int) -> Dict[str, Any]:
+    """Report payload for an external scan run, in the same shape as a local scan's."""
+    run = db.get(ExternalScanRun, run_id)
+    if not run:
+        raise ValueError(f"External scan run #{run_id} not found.")
+    target = db.get(ExternalTarget, run.target_id)
+    findings = ext.order_by_priority(db.query(ExternalFinding).filter(ExternalFinding.scan_id == run_id)).all()
+
+    severity_counts = {"Critical": 0, "High": 0, "Medium": 0, "Low": 0, "Informational": 0}
+    for f in findings:
+        if f.severity in severity_counts:
+            severity_counts[f.severity] += 1
+
+    items: List[Dict[str, Any]] = []
+    for f in findings:
+        ai = ext._load_json(f.ai_analysis_json)
+        items.append(
+            {
+                "id": f.id,
+                "title": redact_text(f.title),
+                "severity": f.severity,
+                "cvss_score": None,
+                "confidence": f.confidence,
+                "priority_score": f.priority_score,
+                "cwe_id": f.cwe_id,
+                "owasp_category": f.owasp_category,
+                "affected_location": redact_text(f.affected_asset),
+                "line_number": None,
+                "evidence": redact_text(f.evidence),
+                "detection_tool": f.source_tool,
+                "rule_id": None,
+                "technical_explanation": redact_text(f.description),
+                "potential_impact": redact_text(str(ai.get("impact_assessment") or "")),
+                "recommended_remediation": redact_text(f.recommendation),
+                "is_ai_hypothesis": bool(ai.get("is_ai_hypothesis")),
+                "ai_summary": redact_text(str(ai.get("summary") or "")),
+                "status": f.status,
+                "verification_status": "not applicable",
+                "verifications": [],
+            }
+        )
+
+    name = target.name if target else f"Target #{run.target_id}"
+    address = target.normalized_target if target else ""
+    return {
+        "kind": "external",
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "project": {
+            "id": run.target_id,
+            "name": f"{name} (external)",
+            "description": target.description if target else "",
+            "source_path": None,
+        },
+        "scan": {
+            "id": run.id,
+            "target": address,
+            "categories": [run.profile],
+            "tools_used": json.loads(run.selected_tools_json or "[]"),
+            "intensity": run.profile,
+            "status": run.status,
+            "started_at": run.started_at.isoformat() if run.started_at else None,
+            "completed_at": run.completed_at.isoformat() if run.completed_at else None,
+            "duration_seconds": run.duration_seconds,
+            "executive_summary": redact_text(run.summary_text or f"External scan recorded {len(findings)} finding(s)."),
+        },
+        "statistics": {
+            "total_findings": len(findings),
+            "severity_counts": severity_counts,
+            "security_posture_score": _posture(severity_counts),
+        },
+        "findings": items,
+    }
+
+
+def _scan_label(payload: Dict[str, Any]) -> str:
+    return "External run" if payload.get("kind") == "external" else "Scan"
+
+
 def render_markdown(payload: Dict[str, Any]) -> str:
     p = payload["project"]
     s = payload["scan"]
@@ -119,7 +217,7 @@ def render_markdown(payload: Dict[str, Any]) -> str:
         f"# Security Assessment Report — {p['name']}",
         "",
         f"- **Generated:** {payload['generated_at']}",
-        f"- **Scan ID:** #{s['id']}",
+        f"- **{_scan_label(payload)} ID:** #{s['id']}",
         f"- **Target Scope:** `{s['target']}`",
         f"- **Categories:** {', '.join(s['categories']) or 'N/A'}",
         f"- **Tools Used:** {', '.join(s['tools_used']) or 'N/A'}",
@@ -172,6 +270,8 @@ def render_markdown(payload: Dict[str, Any]) -> str:
                     "",
                 ]
             )
+            if f.get("ai_summary"):
+                lines.extend([f"**AI triage (hypothesis):** {f['ai_summary']}", ""])
             if f["verifications"]:
                 lines.append("**Verification History:**")
                 for v in f["verifications"]:
@@ -214,6 +314,7 @@ def render_html(payload: Dict[str, Any]) -> str:
               <p><strong>Explanation:</strong> {escape(f['technical_explanation'] or 'N/A')}</p>
               <p><strong>Impact:</strong> {escape(f['potential_impact'] or 'N/A')}</p>
               <p><strong>Remediation:</strong> {escape(f['recommended_remediation'] or 'N/A')}</p>
+              {('<p><strong>AI triage (hypothesis):</strong> ' + escape(f['ai_summary']) + '</p>') if f.get('ai_summary') else ''}
               <pre>{escape(f['evidence'] or 'No evidence recorded.')}</pre>
             </div>
             """
@@ -229,7 +330,7 @@ def render_html(payload: Dict[str, Any]) -> str:
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>CyberAgent Report — {escape(p['name'])} (Scan #{s['id']})</title>
+<title>CyberAgent Report — {escape(p['name'])} ({_scan_label(payload)} #{s['id']})</title>
 <style>
   body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background:#0b1120; color:#e2e8f0; margin:0; padding:32px; line-height:1.5; }}
   .container {{ max-width: 1080px; margin: 0 auto; }}
@@ -256,7 +357,7 @@ def render_html(payload: Dict[str, Any]) -> str:
   <div class="header">
     <h1>Security Assessment Report — {escape(p['name'])}</h1>
     <div class="muted">
-      Scan #{s['id']} &bull; Target: <code>{escape(s['target'])}</code> &bull; Tools: {escape(', '.join(s['tools_used']) or 'N/A')} &bull; Generated: {escape(payload['generated_at'])}
+      {_scan_label(payload)} #{s['id']} &bull; Target: <code>{escape(s['target'])}</code> &bull; Tools: {escape(', '.join(s['tools_used']) or 'N/A')} &bull; Generated: {escape(payload['generated_at'])}
     </div>
   </div>
   <div class="stats">
@@ -272,19 +373,26 @@ def render_html(payload: Dict[str, Any]) -> str:
 </html>"""
 
 
-def generate_report_file(db: Session, scan_id: int, fmt: str) -> Path:
-    payload = build_report_payload(db, scan_id)
+def _write(payload: Dict[str, Any], stem: str, fmt: str) -> Path:
     settings.reports_dir.mkdir(parents=True, exist_ok=True)
     ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     if fmt == "json":
-        path = settings.reports_dir / f"cyberagent_scan_{scan_id}_{ts}.json"
+        path = settings.reports_dir / f"{stem}_{ts}.json"
         path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
     elif fmt == "markdown":
-        path = settings.reports_dir / f"cyberagent_scan_{scan_id}_{ts}.md"
+        path = settings.reports_dir / f"{stem}_{ts}.md"
         path.write_text(render_markdown(payload), encoding="utf-8")
     elif fmt == "html":
-        path = settings.reports_dir / f"cyberagent_scan_{scan_id}_{ts}.html"
+        path = settings.reports_dir / f"{stem}_{ts}.html"
         path.write_text(render_html(payload), encoding="utf-8")
     else:
         raise ValueError(f"Unsupported report format: {fmt}")
     return path
+
+
+def generate_report_file(db: Session, scan_id: int, fmt: str) -> Path:
+    return _write(build_report_payload(db, scan_id), f"cyberagent_scan_{scan_id}", fmt)
+
+
+def generate_external_report_file(db: Session, run_id: int, fmt: str) -> Path:
+    return _write(build_external_report_payload(db, run_id), f"cyberagent_external_{run_id}", fmt)

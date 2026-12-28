@@ -68,8 +68,17 @@ export interface Scan {
   tasks: ScanTask[];
 }
 
+/** Where a finding came from: a local project scan or an authorized external scan. */
+export type FindingSource = 'local' | 'external';
+
 export interface Finding {
   id: number;
+  /** Absent on findings from /findings (always local). */
+  source?: FindingSource;
+  /** External findings only. */
+  target_id?: number | null;
+  target_name?: string | null;
+  target_value?: string | null;
   project_id: number;
   project_name: string | null;
   scan_id: number;
@@ -178,10 +187,17 @@ export interface DashboardData {
     low: number;
     informational: number;
     posture_score: number | null;
+    /** Breakdown by source; total_scans and the finding totals include both. */
+    local_scans?: number;
+    external_scans?: number;
+    external_findings?: number;
+    local_open_findings?: number;
+    external_open_findings?: number;
   };
   severity_distribution: { name: string; value: number }[];
   recent_scans: Scan[];
   latest_findings: Finding[];
+  latest_external_findings?: ExternalFindingRead[];
   ollama: OllamaStatus;
   tools: ToolStatus[];
   active_scan_id: number | null;
@@ -216,6 +232,9 @@ export interface ReportItem {
   format: string;
   size_bytes: number;
   modified_at: number;
+  /** Parsed from the filename by the backend; absent for files it did not generate. */
+  kind?: FindingSource;
+  source_id?: number | null;
 }
 
 export interface TargetAuthorizationInfo {
@@ -311,6 +330,48 @@ export interface ExternalFindingItem {
   owasp_category: string | null;
   recommendation: string;
   detected_at: string | null;
+  status?: string;
+  priority_score?: number | null;
+  ai_analysis?: Record<string, unknown>;
+}
+
+/** GET /external-findings: an external finding in FindingRead's vocabulary. */
+export interface ExternalFindingRead {
+  id: number;
+  source: 'external';
+  target_id: number;
+  target_name: string | null;
+  target_value: string | null;
+  scan_id: number;
+  fingerprint: string;
+  title: string;
+  severity: Severity;
+  confidence: string;
+  cwe_id: string | null;
+  owasp_category: string | null;
+  affected_location: string;
+  evidence: string;
+  detection_tool: string;
+  technical_explanation: string;
+  recommended_remediation: string;
+  ai_analysis: Record<string, any>;
+  is_ai_hypothesis: boolean;
+  priority_score: number | null;
+  status: string;
+  occurrence_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AnalystReference {
+  id: number;
+  source?: FindingSource;
+  target_id?: number;
+  scan_id?: number;
+  title: string;
+  severity: string;
+  detection_tool: string;
+  affected_location: string;
 }
 
 export interface ExternalScanRun {
@@ -329,5 +390,8 @@ export interface ExternalScanRun {
   completed_at: string | null;
   duration_seconds: number | null;
   created_at: string | null;
+  summary_text?: string;
+  severity_counts?: Partial<Record<Severity, number>>;
+  is_active?: boolean;
   findings?: ExternalFindingItem[];
 }

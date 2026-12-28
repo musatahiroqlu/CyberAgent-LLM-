@@ -83,7 +83,10 @@ class NmapTool(BaseSecurityTool):
         timeout_seconds: int = 180,
         active_approved: bool = False,
         log_cb: Optional[Callable[[str], None]] = None,
+        ports: Optional[str] = None,
     ) -> ToolExecutionResult:
+        """Run a TCP connect scan. ``ports`` (e.g. "80,443,8000-8010") restricts the scan to
+        an approved port scope; without it the port set depends on ``intensity``."""
         start = time.monotonic()
         logs: List[str] = []
         findings: List[NormalizedFinding] = []
@@ -106,6 +109,7 @@ class NmapTool(BaseSecurityTool):
         try:
             self.policy.enforce_approval(active_approved, f"Nmap active scan against {target}")
             host = self.policy.validate_target_host(target)
+            port_spec = self.policy.validate_port_spec(ports) if ports else None
         except SecurityPolicyError as exc:
             return ToolExecutionResult(
                 tool_name=self.name,
@@ -115,14 +119,21 @@ class NmapTool(BaseSecurityTool):
                 duration_seconds=time.monotonic() - start,
             )
 
-        # TCP connect scan (-sT) works without raw socket privileges on Windows localhost.
-        if intensity == "passive":
-            ports = "80,443,3000,5000,5173,8000,8080,11434"
-            args = [str(exe), "-sT", "-Pn", "-p", ports, "-oX", "-", host]
+        # TCP connect scan (-sT) works without raw socket privileges on Windows.
+        # --host-timeout makes nmap give up on its own *before* our subprocess timeout,
+        # so the run ends with a clear "host timeout" instead of a killed process.
+        host_timeout = max(20, int(timeout_seconds) - 20)
+        common = ["-sT", "-Pn", "--max-retries", "2", "--host-timeout", f"{host_timeout}s"]
+        if port_spec:
+            port_args = ["-p", port_spec]
+        elif intensity == "passive":
+            port_args = ["-p", "80,443,3000,5000,5173,8000,8080,11434"]
         elif intensity == "deep":
-            args = [str(exe), "-sT", "-sV", "-Pn", "--top-ports", "200", "-oX", "-", host]
+            port_args = ["--top-ports", "200"]
         else:
-            args = [str(exe), "-sT", "-sV", "-Pn", "--top-ports", "50", "-oX", "-", host]
+            port_args = ["--top-ports", "50"]
+        version_args = [] if intensity == "passive" else ["-sV", "--version-light"]
+        args = [str(exe), *common, *version_args, *port_args, "-oX", "-", host]
 
         cmd_summary = " ".join(["nmap"] + args[1:])
         log(f"Running {cmd_summary}")
@@ -140,6 +151,19 @@ class NmapTool(BaseSecurityTool):
                 )
 
             root = ET.fromstring(proc.stdout)
+            combined = f"{proc.stdout}\n{proc.stderr}".lower()
+            if not root.findall("host") and ("host timeout" in combined or "due to host timeout" in combined):
+                return ToolExecutionResult(
+                    tool_name=self.name,
+                    success=False,
+                    command_summary=cmd_summary,
+                    log_output="\n".join(logs),
+                    error_message=(
+                        f"Nmap gave up on {host} after the {host_timeout}s host timeout. "
+                        "Narrow the approved port scope or raise the nmap timeout."
+                    ),
+                    duration_seconds=time.monotonic() - start,
+                )
             for host_el in root.findall("host"):
                 addr_el = host_el.find("address")
                 ip_addr = addr_el.attrib.get("addr", host) if addr_el is not None else host

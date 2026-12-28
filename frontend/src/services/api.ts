@@ -1,5 +1,7 @@
 import type {
   AIOverview,
+  AnalystReference,
+  ExternalFindingRead,
   AppSettings,
   AuditLogItem,
   DashboardData,
@@ -104,6 +106,20 @@ export const api = {
   updateFinding: (id: number, body: { status?: string; recommended_remediation?: string }) =>
     request<Finding>(`/findings/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   analyzeFinding: (id: number) => request<Finding>(`/findings/${id}/analyze`, { method: 'POST' }),
+  // External findings (results of authorized external scans)
+  getExternalFindings: (params: Record<string, string | number | boolean | undefined> = {}) => {
+    const q = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== undefined && v !== '') q.set(k, String(v));
+    });
+    const qs = q.toString();
+    return request<ExternalFindingRead[]>(`/external-findings${qs ? `?${qs}` : ''}`);
+  },
+  getExternalFinding: (id: number) => request<ExternalFindingRead>(`/external-findings/${id}`),
+  updateExternalFinding: (id: number, body: { status?: string }) =>
+    request<ExternalFindingRead>(`/external-findings/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  analyzeExternalFinding: (id: number) =>
+    request<ExternalFindingRead>(`/external-findings/${id}/analyze`, { method: 'POST' }),
   getVerifications: (id: number) => request<VerificationResult[]>(`/findings/${id}/verifications`),
   verifyFinding: (id: number) => request<VerificationResult>(`/findings/${id}/verify`, { method: 'POST' }),
 
@@ -126,10 +142,18 @@ export const api = {
     request<RemediationProposal>(`/remediation/proposals/${proposalId}/rollback`, { method: 'POST' }),
 
   // AI Analyst
-  analystChat: (body: { question: string; project_id?: number; scan_id?: number; finding_id?: number }) =>
+  analystChat: (body: {
+    question: string;
+    project_id?: number;
+    scan_id?: number;
+    finding_id?: number;
+    external_target_id?: number;
+    external_scan_id?: number;
+    external_finding_id?: number;
+  }) =>
     request<{
       answer: string;
-      referenced_findings: { id: number; title: string; severity: string; detection_tool: string; affected_location: string }[];
+      referenced_findings: AnalystReference[];
       evidence_summary: string[];
       model_used: string;
       ollama_connected: boolean;
@@ -148,11 +172,18 @@ export const api = {
       body: JSON.stringify({ model, base_url }),
     }),
   getReports: () => request<ReportItem[]>('/reports'),
-  generateReport: (scanId: number, format: 'html' | 'json' | 'markdown') =>
-    request<{ filename: string; format: string; size_bytes: number; download_url: string }>(
+  /** Report for a local scan ({ scan_id }) or an external scan run ({ external_scan_id }). */
+  generateReport: (source: { scan_id: number } | { external_scan_id: number }, format: 'html' | 'json' | 'markdown') =>
+    request<{ filename: string; kind?: 'local' | 'external'; source_id?: number | null; format: string; size_bytes: number; download_url: string }>(
       '/reports/generate',
-      { method: 'POST', body: JSON.stringify({ scan_id: scanId, format }) }
+      { method: 'POST', body: JSON.stringify({ ...source, format }) }
     ),
+  /** Reads a generated report through the existing download endpoint, as text (for preview). */
+  getReportText: async (filename: string): Promise<string> => {
+    const res = await fetch(`${BASE}/reports/download/${encodeURIComponent(filename)}`);
+    if (!res.ok) throw new Error(`Request failed (${res.status})`);
+    return res.text();
+  },
   getSettings: () => request<AppSettings>('/settings'),
   updateSettings: (body: Partial<AppSettings>) =>
     request<AppSettings>('/settings', { method: 'PATCH', body: JSON.stringify(body) }),

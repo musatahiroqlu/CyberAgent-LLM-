@@ -2,8 +2,8 @@
 from __future__ import annotations
 
 import time
-from typing import Callable, List, Optional
-from urllib.parse import urljoin
+from typing import Callable, List, Optional, Tuple
+from urllib.parse import urljoin, urlparse
 
 import requests
 
@@ -61,6 +61,41 @@ class HttpInspectorTool(BaseSecurityTool):
     install_method = "Built-in via Python requests package."
     notes = "Performs safe local HTTP GET/OPTIONS inspection and checks security headers, cookies, CORS, and common disclosures."
 
+    MAX_REDIRECTS = 5
+
+    def _get_within_scope(
+        self,
+        session: requests.Session,
+        url: str,
+        *,
+        timeout: float,
+        log: Callable[[str], None],
+    ) -> Tuple[requests.Response, List[str]]:
+        """GET ``url`` following redirects only while each hop passes the target policy.
+
+        requests' own allow_redirects would follow a redirect to any host, which for an
+        external scan means probing something outside the authorized scope.
+        """
+        chain = [url]
+        current = url
+        resp = session.get(current, timeout=timeout, allow_redirects=False)
+        log(f"GET {current} -> HTTP {resp.status_code} ({len(resp.content)} bytes)")
+        for _ in range(self.MAX_REDIRECTS):
+            location = resp.headers.get("Location")
+            if not (resp.is_redirect and location):
+                break
+            nxt = urljoin(current, location)
+            try:
+                self.policy.validate_target_url(nxt)
+            except SecurityPolicyError:
+                log(f"Redirect to {nxt} leaves the authorized scope; not followed.")
+                break
+            chain.append(nxt)
+            current = nxt
+            resp = session.get(current, timeout=timeout, allow_redirects=False)
+            log(f"GET {current} -> HTTP {resp.status_code} ({len(resp.content)} bytes)")
+        return resp, chain
+
     def detect(self) -> ToolInfo:
         return ToolInfo(
             name=self.name,
@@ -107,8 +142,7 @@ class HttpInspectorTool(BaseSecurityTool):
         session.headers.update({"User-Agent": "CyberAgent-Local-Inspector/1.0"})
 
         try:
-            resp = session.get(url, timeout=min(timeout_seconds, 20), allow_redirects=True)
-            log(f"GET {url} -> HTTP {resp.status_code} ({len(resp.content)} bytes)")
+            resp, chain = self._get_within_scope(session, url, timeout=min(timeout_seconds, 20), log=log)
         except requests.RequestException as exc:
             msg = f"Target unreachable ({url}): {exc}"
             log(msg)
@@ -122,6 +156,32 @@ class HttpInspectorTool(BaseSecurityTool):
             )
 
         headers_lower = {k.lower(): v for k, v in resp.headers.items()}
+        final_url = chain[-1]
+
+        # Plain-HTTP external endpoints should upgrade visitors to HTTPS.
+        start_host = (urlparse(url).hostname or "").lower()
+        if (
+            url.lower().startswith("http://")
+            and not self.policy.is_local_host(start_host)
+            and not any(u.lower().startswith("https://") for u in chain[1:])
+            and resp.status_code < 400
+        ):
+            findings.append(
+                NormalizedFinding(
+                    title="HTTP Endpoint Does Not Redirect to HTTPS",
+                    severity="Medium",
+                    confidence="High",
+                    detection_tool=self.name,
+                    rule_id="http.no-https-redirect",
+                    affected_location=url,
+                    evidence=f"Redirect chain: {' -> '.join(chain)} (final HTTP {resp.status_code})",
+                    technical_explanation="The plain-HTTP endpoint serves content instead of redirecting to HTTPS.",
+                    potential_impact="Traffic, cookies and credentials can be read or modified by anyone on the network path.",
+                    recommended_remediation="Redirect all HTTP requests to HTTPS (301) and enable HSTS on the HTTPS site.",
+                    cwe_id="CWE-319",
+                    owasp_category="A02:2021 - Cryptographic Failures",
+                )
+            )
 
         # Check security headers
         for header, sev, cwe, owasp, remediation in _SECURITY_HEADERS:
@@ -144,7 +204,7 @@ class HttpInspectorTool(BaseSecurityTool):
                 )
 
         # HSTS check for HTTPS endpoints
-        if url.lower().startswith("https://") and "strict-transport-security" not in headers_lower:
+        if final_url.lower().startswith("https://") and "strict-transport-security" not in headers_lower:
             findings.append(
                 NormalizedFinding(
                     title="Missing Strict-Transport-Security (HSTS) Header",
@@ -208,7 +268,7 @@ class HttpInspectorTool(BaseSecurityTool):
         # Cookie security flags
         for cookie in resp.cookies:
             missing_flags: List[str] = []
-            if url.lower().startswith("https://") and not cookie.secure:
+            if final_url.lower().startswith("https://") and not cookie.secure:
                 missing_flags.append("Secure")
             rest_lower = {str(k).lower(): v for k, v in (cookie._rest or {}).items()}
             if "httponly" not in rest_lower:
@@ -268,5 +328,5 @@ class HttpInspectorTool(BaseSecurityTool):
             findings=findings,
             log_output="\n".join(logs),
             duration_seconds=time.monotonic() - start,
-            metadata={"status_code": resp.status_code, "final_url": resp.url},
+            metadata={"status_code": resp.status_code, "final_url": resp.url, "redirect_chain": chain},
         )
