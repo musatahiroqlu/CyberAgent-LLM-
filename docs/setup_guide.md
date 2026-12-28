@@ -5,7 +5,8 @@
 OWASP Juice Shop should be cloned strictly inside `agent_workspace/projects/` and bound locally only:
 
 ```powershell
-cd C:\Users\moses\Desktop\CyberAgent\agent_workspace\projects
+# from the repository root
+cd agent_workspace\projects
 git clone https://github.com/juice-shop/juice-shop.git --depth 1
 cd juice-shop
 npm install
